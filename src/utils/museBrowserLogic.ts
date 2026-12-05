@@ -1,3 +1,5 @@
+export type TabLifecycleStatus = "active" | "hibernated";
+
 export interface BrowserTabState {
   tabId: string;
   accountId: string;
@@ -6,6 +8,82 @@ export interface BrowserTabState {
   history: string[];
   historyIndex: number;
   reloadNonce: number;
+  status?: TabLifecycleStatus;
+  lastAccessedAt?: number;
+}
+
+export const DEFAULT_MAX_ACTIVE_IFRAMES = 4;
+export const MIN_ACTIVE_IFRAMES = 2;
+export const MAX_ACTIVE_IFRAMES_CAP = 8;
+
+export function clampMaxActiveIframes(raw: number): number {
+  if (!Number.isFinite(raw)) return DEFAULT_MAX_ACTIVE_IFRAMES;
+  return Math.min(
+    MAX_ACTIVE_IFRAMES_CAP,
+    Math.max(MIN_ACTIVE_IFRAMES, Math.round(raw))
+  );
+}
+
+export function buildContainerStoragePrefix(containerId: string): string {
+  return `__musehub_${containerId}__:`;
+}
+
+export interface ScopedStorageAdapter {
+  readonly length: number;
+  getItem: (key: string) => string | null;
+  setItem: (key: string, value: string) => void;
+  removeItem: (key: string) => void;
+  clear: () => void;
+  key: (index: number) => string | null;
+}
+
+/**
+ * Pure per-container storage namespace adapter matching the gateway <head> sandbox.
+ * Ensures clear() only deletes keys prefixed with __musehub_${containerId}__:
+ * and never touches MuseHub v5 workspace state, operatorNotes, or sibling containers.
+ */
+export function createScopedStorageAdapter(
+  backingStore: Map<string, string>,
+  containerId: string
+): ScopedStorageAdapter {
+  const prefix = buildContainerStoragePrefix(containerId);
+  const getScopedKeys = (): string[] => {
+    const keys: string[] = [];
+    for (const k of backingStore.keys()) {
+      if (k.startsWith(prefix)) {
+        keys.push(k.slice(prefix.length));
+      }
+    }
+    return keys;
+  };
+
+  return {
+    get length() {
+      return getScopedKeys().length;
+    },
+    getItem(key: string): string | null {
+      const val = backingStore.get(`${prefix}${String(key)}`);
+      return val === undefined ? null : val;
+    },
+    setItem(key: string, value: string): void {
+      backingStore.set(`${prefix}${String(key)}`, String(value));
+    },
+    removeItem(key: string): void {
+      backingStore.delete(`${prefix}${String(key)}`);
+    },
+    clear(): void {
+      for (const k of Array.from(backingStore.keys())) {
+        if (k.startsWith(prefix)) {
+          backingStore.delete(k);
+        }
+      }
+    },
+    key(index: number): string | null {
+      const keys = getScopedKeys();
+      const idx = Math.trunc(index);
+      return idx >= 0 && idx < keys.length ? keys[idx] : null;
+    },
+  };
 }
 
 export interface SanitizedUrlResult {
@@ -166,7 +244,8 @@ export function buildIframeSrcForTab(
 
 export function createDefaultBrowserTab(
   accountId: string,
-  initialUrl = "https://muse.ai/"
+  initialUrl = "https://muse.ai/",
+  nowTs = Date.now()
 ): BrowserTabState {
   const sanitized = sanitizeBrowserUrl(initialUrl);
   const startUrl = sanitized.valid ? sanitized.url : "https://muse.ai/";
@@ -178,22 +257,151 @@ export function createDefaultBrowserTab(
     history: [startUrl],
     historyIndex: 0,
     reloadNonce: 0,
+    status: "active",
+    lastAccessedAt: nowTs,
   };
+}
+
+export function isTabHibernated(tab: BrowserTabState): boolean {
+  return tab.status === "hibernated";
+}
+
+/**
+ * Enforces the LRU active iframe cap across tabs.
+ * Keeps up to maxActiveIframes tabs in "active" state (prioritizing protectedAccountId
+ * if it is currently active, then most recently accessed tabs) and hibernates older background tabs
+ * while preserving their URL history and tab identity.
+ */
+export function rebalanceActiveTabs(
+  tabs: BrowserTabState[],
+  protectedAccountId: string,
+  maxActiveIframes = DEFAULT_MAX_ACTIVE_IFRAMES
+): BrowserTabState[] {
+  const cap = clampMaxActiveIframes(maxActiveIframes);
+  const activeCandidates = tabs
+    .map((tab, index) => ({
+      accountId: tab.accountId,
+      status: tab.status ?? "active",
+      lastAccessedAt: tab.lastAccessedAt ?? index,
+      index,
+    }))
+    .filter((item) => item.status === "active");
+
+  if (activeCandidates.length <= cap) {
+    return tabs.map((t, idx) => ({
+      ...t,
+      status: t.status ?? "active",
+      lastAccessedAt: t.lastAccessedAt ?? idx,
+    }));
+  }
+
+  activeCandidates.sort((a, b) => {
+    if (a.accountId === protectedAccountId) return -1;
+    if (b.accountId === protectedAccountId) return 1;
+    if (b.lastAccessedAt !== a.lastAccessedAt) {
+      return b.lastAccessedAt - a.lastAccessedAt;
+    }
+    return b.index - a.index;
+  });
+
+  const allowedActiveIds = new Set(
+    activeCandidates.slice(0, cap).map((item) => item.accountId)
+  );
+
+  return tabs.map((tab, idx) => {
+    const currentStatus = tab.status ?? "active";
+    if (currentStatus === "hibernated") {
+      return {
+        ...tab,
+        status: "hibernated",
+        lastAccessedAt: tab.lastAccessedAt ?? idx,
+      };
+    }
+    if (allowedActiveIds.has(tab.accountId)) {
+      return {
+        ...tab,
+        status: "active",
+        lastAccessedAt: tab.lastAccessedAt ?? idx,
+      };
+    }
+    return {
+      ...tab,
+      status: "hibernated",
+      frameUrl: tab.currentUrl,
+      lastAccessedAt: tab.lastAccessedAt ?? idx,
+    };
+  });
+}
+
+export function hibernateBrowserTab(
+  tabs: BrowserTabState[],
+  accountId: string
+): BrowserTabState[] {
+  return tabs.map((tab) =>
+    tab.accountId === accountId
+      ? {
+          ...tab,
+          status: "hibernated",
+          frameUrl: tab.currentUrl,
+        }
+      : tab
+  );
+}
+
+export function wakeAndFocusBrowserTab(
+  tabs: BrowserTabState[],
+  accountId: string,
+  maxActiveIframes = DEFAULT_MAX_ACTIVE_IFRAMES,
+  nowTs = Date.now()
+): BrowserTabState[] {
+  const touched = tabs.map((tab) => {
+    if (tab.accountId !== accountId) return tab;
+    const wasHibernated = tab.status === "hibernated";
+    return {
+      ...tab,
+      status: "active" as const,
+      frameUrl: wasHibernated ? tab.currentUrl : tab.frameUrl,
+      reloadNonce: wasHibernated ? tab.reloadNonce + 1 : tab.reloadNonce,
+      lastAccessedAt: nowTs,
+    };
+  });
+
+  return rebalanceActiveTabs(touched, accountId, maxActiveIframes);
+}
+
+export function openOrFocusBrowserTab(
+  tabs: BrowserTabState[],
+  accountId: string,
+  initialUrl = "https://muse.ai/",
+  maxActiveIframes = DEFAULT_MAX_ACTIVE_IFRAMES,
+  nowTs = Date.now()
+): BrowserTabState[] {
+  if (tabs.some((t) => t.accountId === accountId)) {
+    return wakeAndFocusBrowserTab(tabs, accountId, maxActiveIframes, nowTs);
+  }
+  const appended = [
+    ...tabs,
+    createDefaultBrowserTab(accountId, initialUrl, nowTs),
+  ];
+  return rebalanceActiveTabs(appended, accountId, maxActiveIframes);
 }
 
 export function navigateBrowserTab(
   tab: BrowserTabState,
-  targetRawUrl: string
+  targetRawUrl: string,
+  nowTs = Date.now()
 ): { tab: BrowserTabState; error?: string } {
   const check = sanitizeBrowserUrl(targetRawUrl);
   if (!check.valid) {
     return { tab, error: check.error };
   }
 
-  if (check.url === tab.currentUrl) {
+  if (check.url === tab.currentUrl && tab.status !== "hibernated") {
     return {
       tab: {
         ...tab,
+        status: "active",
+        lastAccessedAt: nowTs,
         frameUrl: check.url,
         reloadNonce: tab.reloadNonce + 1,
       },
@@ -206,6 +414,8 @@ export function navigateBrowserTab(
   return {
     tab: {
       ...tab,
+      status: "active",
+      lastAccessedAt: nowTs,
       currentUrl: check.url,
       frameUrl: check.url,
       history: nextHistory,
@@ -214,9 +424,14 @@ export function navigateBrowserTab(
   };
 }
 
-export function reloadBrowserTab(tab: BrowserTabState): BrowserTabState {
+export function reloadBrowserTab(
+  tab: BrowserTabState,
+  nowTs = Date.now()
+): BrowserTabState {
   return {
     ...tab,
+    status: "active",
+    lastAccessedAt: nowTs,
     frameUrl: tab.currentUrl,
     reloadNonce: tab.reloadNonce + 1,
   };
@@ -247,12 +462,17 @@ export function syncInternalTabNavigation(
   };
 }
 
-export function goBackBrowserTab(tab: BrowserTabState): BrowserTabState {
+export function goBackBrowserTab(
+  tab: BrowserTabState,
+  nowTs = Date.now()
+): BrowserTabState {
   if (tab.historyIndex <= 0) return tab;
   const nextIndex = tab.historyIndex - 1;
   const target = tab.history[nextIndex];
   return {
     ...tab,
+    status: "active",
+    lastAccessedAt: nowTs,
     historyIndex: nextIndex,
     currentUrl: target,
     frameUrl: target,
@@ -260,12 +480,17 @@ export function goBackBrowserTab(tab: BrowserTabState): BrowserTabState {
   };
 }
 
-export function goForwardBrowserTab(tab: BrowserTabState): BrowserTabState {
+export function goForwardBrowserTab(
+  tab: BrowserTabState,
+  nowTs = Date.now()
+): BrowserTabState {
   if (tab.historyIndex >= tab.history.length - 1) return tab;
   const nextIndex = tab.historyIndex + 1;
   const target = tab.history[nextIndex];
   return {
     ...tab,
+    status: "active",
+    lastAccessedAt: nowTs,
     historyIndex: nextIndex,
     currentUrl: target,
     frameUrl: target,

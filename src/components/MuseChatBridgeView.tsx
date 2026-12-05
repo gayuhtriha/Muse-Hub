@@ -10,6 +10,7 @@ import {
   Play,
   Plus,
   Send,
+  Square,
   Trash2,
   X,
 } from "lucide-react";
@@ -22,6 +23,16 @@ import { validateBridgeInput } from "../utils/museWorkspaceLogic";
 import type { SharedCortexState } from "../utils/sharedCortexLogic";
 import { AccountAvatar } from "./AccountAvatar";
 
+export interface PendingRelayTurnState {
+  bridgeId: string;
+  nextSpeakerName: string;
+  nextSpeakerHandle: string;
+  nextSpeakerContainerId: string;
+  stepNumber: number;
+  totalSteps: number;
+  instructionDraft: string;
+}
+
 interface MuseChatBridgeViewProps {
   accounts: MuseAccount[];
   bridges: BridgeChannel[];
@@ -29,6 +40,16 @@ interface MuseChatBridgeViewProps {
   selectedBridgeId: string;
   activeRelayStepLabel: string | null;
   bridgeError: string | null;
+  telemetry: {
+    apiCallCount: number;
+    estimatedTokens: number;
+  };
+  pausePerTurn: boolean;
+  onTogglePausePerTurn: () => void;
+  pendingRelayTurn: PendingRelayTurnState | null;
+  onChangePendingInstruction: (nextText: string) => void;
+  onConfirmNextTurn: () => void;
+  onStopRelay: () => void;
   onSelectBridge: (bridgeId: string) => void;
   onCreateBridge: (input: NewBridgeInput) => void;
   onDeleteBridge: (bridgeId: string) => void;
@@ -58,6 +79,13 @@ export function MuseChatBridgeView({
   selectedBridgeId,
   activeRelayStepLabel,
   bridgeError,
+  telemetry,
+  pausePerTurn,
+  onTogglePausePerTurn,
+  pendingRelayTurn,
+  onChangePendingInstruction,
+  onConfirmNextTurn,
+  onStopRelay,
   onSelectBridge,
   onCreateBridge,
   onDeleteBridge,
@@ -100,7 +128,12 @@ export function MuseChatBridgeView({
       ? selectedTargetAccountId
       : participantAccounts[0]?.id ?? "";
 
-  const isBusy = Boolean(activeRelayStepLabel);
+  const isPendingConfirmation = Boolean(
+    pendingRelayTurn &&
+      activeBridge &&
+      pendingRelayTurn.bridgeId === activeBridge.id
+  );
+  const isBusy = Boolean(activeRelayStepLabel) || Boolean(pendingRelayTurn);
 
   const handleComposerSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -287,9 +320,36 @@ export function MuseChatBridgeView({
                     <p className="text-xs text-zinc-400 mt-0.5 leading-relaxed max-w-2xl">
                       {activeBridge.topic}
                     </p>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+                      <span>
+                        Panggilan API Sesi:{" "}
+                        <strong className="font-mono tabular-nums text-zinc-200">
+                          {telemetry.apiCallCount}
+                        </strong>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        Estimasi Pemakaian Token Sesi:{" "}
+                        <strong className="font-mono tabular-nums text-zinc-200">
+                          {telemetry.estimatedTokens.toLocaleString("id-ID")}
+                        </strong>{" "}
+                        tok
+                      </span>
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {isBusy && (
+                      <button
+                        type="button"
+                        onClick={onStopRelay}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-rose-600 hover:bg-rose-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <Square className="w-3.5 h-3.5" />
+                        Hentikan Estafet (Stop)
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       disabled={activeBridge.messages.length === 0 || distillBusy}
@@ -369,15 +429,27 @@ export function MuseChatBridgeView({
                     ))}
                   </div>
 
-                  <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none shrink-0">
-                    <input
-                      type="checkbox"
-                      checked={activeBridge.autoSyncMemory}
-                      onChange={() => onToggleBridgeSync(activeBridge.id)}
-                      className="rounded border-white/20 bg-zinc-950 text-indigo-500 focus:ring-indigo-500"
-                    />
-                    <span>Sinkronkan ke memori & Episodic Bus</span>
-                  </label>
+                  <div className="flex flex-wrap items-center gap-4 shrink-0">
+                    <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none shrink-0">
+                      <input
+                        type="checkbox"
+                        checked={pausePerTurn}
+                        onChange={onTogglePausePerTurn}
+                        className="rounded border-white/20 bg-zinc-950 text-indigo-500 focus:ring-indigo-500"
+                      />
+                      <span>Jeda Konfirmasi per Giliran</span>
+                    </label>
+
+                    <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none shrink-0">
+                      <input
+                        type="checkbox"
+                        checked={activeBridge.autoSyncMemory}
+                        onChange={() => onToggleBridgeSync(activeBridge.id)}
+                        className="rounded border-white/20 bg-zinc-950 text-indigo-500 focus:ring-indigo-500"
+                      />
+                      <span>Sinkronkan ke memori & Episodic Bus</span>
+                    </label>
+                  </div>
                 </div>
               </div>
 
@@ -465,9 +537,67 @@ export function MuseChatBridgeView({
                     className="p-3.5 bg-indigo-500/10 border border-indigo-400/30 rounded-xl flex items-center justify-between gap-3 text-xs text-indigo-200"
                   >
                     <span className="font-medium">{activeRelayStepLabel}</span>
-                    <span className="font-mono text-indigo-300">
+                    <span className="font-mono text-indigo-300 shrink-0">
                       Memproses...
                     </span>
+                  </div>
+                )}
+
+                {isPendingConfirmation && pendingRelayTurn && (
+                  <div
+                    role="region"
+                    aria-label="Konfirmasi giliran estafet berikutnya"
+                    className="p-4 bg-amber-500/10 border border-amber-400/30 rounded-xl space-y-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-amber-200">
+                        Jeda Konfirmasi Giliran {pendingRelayTurn.stepNumber}/
+                        {pendingRelayTurn.totalSteps} · Pembicara berikutnya:{" "}
+                        {pendingRelayTurn.nextSpeakerName} (
+                        {pendingRelayTurn.nextSpeakerHandle} ·{" "}
+                        {pendingRelayTurn.nextSpeakerContainerId})
+                      </span>
+                      <span className="font-mono tabular-nums text-amber-300/80">
+                        Menunggu persetujuan operator
+                      </span>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="pending-relay-instruction-input"
+                        className="block text-xs font-medium text-zinc-300 mb-1"
+                      >
+                        Instruksi untuk Giliran Berikutnya (dapat disesuaikan)
+                      </label>
+                      <input
+                        id="pending-relay-instruction-input"
+                        type="text"
+                        value={pendingRelayTurn.instructionDraft}
+                        onChange={(e) =>
+                          onChangePendingInstruction(e.target.value)
+                        }
+                        className="w-full px-3 py-2 text-xs sm:text-sm bg-zinc-950 border border-white/10 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={onStopRelay}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-rose-200 bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/30 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <Square className="w-3 h-3" />
+                        Akhiri Estafet di Sini
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onConfirmNextTurn}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        Lanjutkan Giliran Berikutnya
+                      </button>
+                    </div>
                   </div>
                 )}
 

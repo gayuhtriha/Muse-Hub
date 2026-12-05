@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
   ArrowRightLeft,
@@ -49,18 +49,26 @@ import {
 } from "./utils/museWorkspaceLogic";
 import type { BrowserTabState } from "./utils/museBrowserLogic";
 import {
+  DEFAULT_MAX_ACTIVE_IFRAMES,
+  clampMaxActiveIframes,
   createDefaultBrowserTab,
   goBackBrowserTab,
   goForwardBrowserTab,
+  hibernateBrowserTab,
   navigateBrowserTab,
+  openOrFocusBrowserTab,
+  rebalanceActiveTabs,
   reloadBrowserTab,
   syncInternalTabNavigation,
+  wakeAndFocusBrowserTab,
 } from "./utils/museBrowserLogic";
 import type { NewNoteInput, OperatorNote } from "./utils/operatorNotesLogic";
 import {
   addNoteChecklistItem,
   appendQuickTextToNote,
   createOperatorNote,
+  mergeWorkspaceBackupPayload,
+  previewWorkspaceBackupMerge,
   removeNoteChecklistItem,
   toggleNoteChecklistItem,
   toggleNotePin,
@@ -86,8 +94,10 @@ import {
 import { MuseBrowserView } from "./components/MuseBrowserView";
 import { MultiSessionWorkspace } from "./components/MultiSessionWorkspace";
 import { MuseChatBridgeView } from "./components/MuseChatBridgeView";
+import type { PendingRelayTurnState } from "./components/MuseChatBridgeView";
 import { SharedCortexView } from "./components/SharedCortexView";
 import { OperatorNotesView } from "./components/OperatorNotesView";
+import type { BackupImportPreviewResult } from "./components/OperatorNotesView";
 import { QuickScratchpadDrawer } from "./components/QuickScratchpadDrawer";
 import { AccountManagerView } from "./components/AccountManagerView";
 import { AccountFormModal } from "./components/AccountFormModal";
@@ -138,6 +148,7 @@ interface PersistedWorkspaceState {
   paneAccountIds: string[];
   browserTabs: BrowserTabState[];
   activeTabAccountId: string;
+  maxActiveIframes: number;
   operatorNotes: OperatorNote[];
   sharedCortex: SharedCortexState;
 }
@@ -162,15 +173,39 @@ function loadInitialState(): PersistedWorkspaceState {
           loadedCortex
         );
 
-        const tabs =
+        const loadedMaxIframes = clampMaxActiveIframes(
+          typeof parsed.maxActiveIframes === "number"
+            ? parsed.maxActiveIframes
+            : DEFAULT_MAX_ACTIVE_IFRAMES
+        );
+
+        const rawTabs =
           Array.isArray(parsed.browserTabs) && parsed.browserTabs.length > 0
-            ? parsed.browserTabs.map((t) => ({
+            ? parsed.browserTabs.map((t, idx) => ({
                 ...t,
                 frameUrl: t.frameUrl || t.currentUrl || "https://muse.ai/",
                 reloadNonce:
                   typeof t.reloadNonce === "number" ? t.reloadNonce : 0,
+                status:
+                  t.status === "hibernated"
+                    ? ("hibernated" as const)
+                    : ("active" as const),
+                lastAccessedAt:
+                  typeof t.lastAccessedAt === "number" ? t.lastAccessedAt : idx,
               }))
             : buildInitialBrowserTabs(hydratedAccounts);
+
+        const resolvedActiveTabId =
+          parsed.activeTabAccountId ||
+          rawTabs[0]?.accountId ||
+          hydratedAccounts[0]?.id ||
+          "";
+
+        const tabs = rebalanceActiveTabs(
+          rawTabs,
+          resolvedActiveTabId,
+          loadedMaxIframes
+        );
 
         const loadedNotes =
           Array.isArray(parsed.operatorNotes) && parsed.operatorNotes.length > 0
@@ -192,11 +227,8 @@ function loadInitialState(): PersistedWorkspaceState {
               ? parsed.paneAccountIds
               : hydratedAccounts.map((a) => a.id),
           browserTabs: tabs,
-          activeTabAccountId:
-            parsed.activeTabAccountId ||
-            tabs[0]?.accountId ||
-            hydratedAccounts[0]?.id ||
-            "",
+          activeTabAccountId: resolvedActiveTabId,
+          maxActiveIframes: loadedMaxIframes,
           operatorNotes: loadedNotes,
           sharedCortex: loadedCortex,
         };
@@ -214,6 +246,7 @@ function loadInitialState(): PersistedWorkspaceState {
     paneAccountIds: INITIAL_MUSE_ACCOUNTS.map((a) => a.id),
     browserTabs: seedTabs,
     activeTabAccountId: seedTabs[0]?.accountId ?? "",
+    maxActiveIframes: DEFAULT_MAX_ACTIVE_IFRAMES,
     operatorNotes: INITIAL_OPERATOR_NOTES,
     sharedCortex: INITIAL_SHARED_CORTEX,
   };
@@ -261,6 +294,9 @@ export default function App() {
   const [activeTabAccountId, setActiveTabAccountId] = useState<string>(
     initial.activeTabAccountId
   );
+  const [maxActiveIframes, setMaxActiveIframes] = useState<number>(
+    initial.maxActiveIframes
+  );
 
   // Standalone Personal Notes & Idea Board (100% isolated from automatic Muse AI calls)
   const [operatorNotes, setOperatorNotes] = useState<OperatorNote[]>(
@@ -284,7 +320,7 @@ export default function App() {
     null
   );
 
-  // Async states per isolated account container & bridge
+  // Async states, AbortController refs, per-turn confirmation, & session quota telemetry
   const [loadingByAccount, setLoadingByAccount] = useState<
     Record<string, boolean>
   >({});
@@ -296,6 +332,45 @@ export default function App() {
   >(null);
   const [bridgeError, setBridgeError] = useState<string | null>(null);
 
+  const [sessionTelemetry, setSessionTelemetry] = useState<{
+    apiCallCount: number;
+    estimatedTokens: number;
+  }>({
+    apiCallCount: 0,
+    estimatedTokens: 0,
+  });
+
+  const [pausePerTurn, setPausePerTurn] = useState<boolean>(false);
+  const pausePerTurnRef = useRef<boolean>(false);
+  const [pendingRelayTurn, setPendingRelayTurn] =
+    useState<PendingRelayTurnState | null>(null);
+  const pendingRelayTurnRef = useRef<PendingRelayTurnState | null>(null);
+  const pendingRelayResolverRef = useRef<
+    ((decision: { proceed: boolean; instruction: string }) => void) | null
+  >(null);
+
+  const accountAbortControllersRef = useRef<
+    Record<string, AbortController | undefined>
+  >({});
+  const bridgeAbortControllerRef = useRef<AbortController | null>(null);
+  const relayStopRequestedRef = useRef<boolean>(false);
+
+  const recordApiUsage = (estimatedTokens: number) => {
+    const safeTokens = Math.max(1, Math.round(estimatedTokens));
+    setSessionTelemetry((prev) => ({
+      apiCallCount: prev.apiCallCount + 1,
+      estimatedTokens: prev.estimatedTokens + safeTokens,
+    }));
+  };
+
+  const isAbortError = (err: unknown): boolean =>
+    (err instanceof DOMException && err.name === "AbortError") ||
+    (err instanceof Error && err.name === "AbortError");
+
+  useEffect(() => {
+    pausePerTurnRef.current = pausePerTurn;
+  }, [pausePerTurn]);
+
   useEffect(() => {
     try {
       const payload: PersistedWorkspaceState = {
@@ -305,6 +380,7 @@ export default function App() {
         paneAccountIds,
         browserTabs,
         activeTabAccountId,
+        maxActiveIframes,
         operatorNotes,
         sharedCortex,
       };
@@ -319,6 +395,7 @@ export default function App() {
     paneAccountIds,
     browserTabs,
     activeTabAccountId,
+    maxActiveIframes,
     operatorNotes,
     sharedCortex,
   ]);
@@ -337,12 +414,28 @@ export default function App() {
 
   const nowTime = () => formatTimeShort(new Date().toISOString());
 
-  // --- Isolated Session AI Call (Uses composeEffectiveAgentMemory <= 5,700 chars + CSRF Header) ---
+  const handleAbortAccountRequest = (accountId: string) => {
+    const existing = accountAbortControllersRef.current[accountId];
+    if (existing) {
+      existing.abort();
+      delete accountAbortControllersRef.current[accountId];
+    }
+    setLoadingByAccount((prev) => ({ ...prev, [accountId]: false }));
+  };
+
+  // --- Isolated Session AI Call (Uses composeEffectiveAgentMemory <= 5,700 chars + CSRF Header + AbortController) ---
   const requestIsolatedAccountReply = async (
     targetAccount: MuseAccount,
     currentHistory: SessionMessage[],
     promptText: string
   ) => {
+    const prevCtrl = accountAbortControllersRef.current[targetAccount.id];
+    if (prevCtrl) {
+      prevCtrl.abort();
+    }
+    const controller = new AbortController();
+    accountAbortControllersRef.current[targetAccount.id] = controller;
+
     setLoadingByAccount((prev) => ({ ...prev, [targetAccount.id]: true }));
     setErrorByAccount((prev) => ({ ...prev, [targetAccount.id]: null }));
 
@@ -354,6 +447,7 @@ export default function App() {
 
       const response = await fetch("/api/muse/session-reply", {
         method: "POST",
+        signal: controller.signal,
         headers: {
           "Content-Type": "application/json",
           "X-Requested-With": "MuseHub",
@@ -379,6 +473,7 @@ export default function App() {
       const data = (await response.json()) as {
         reply?: string;
         error?: string;
+        usage?: { estimatedTokens?: number };
       };
 
       if (!response.ok || !data.reply) {
@@ -386,6 +481,11 @@ export default function App() {
           data.error || "Gagal mendapatkan balasan dari sesi akun Muse AI."
         );
       }
+
+      const fallbackEstimate = Math.ceil(
+        (effectiveMemory.length + promptText.length + data.reply.length) / 4
+      );
+      recordApiUsage(data.usage?.estimatedTokens ?? fallbackEstimate);
 
       const replyMsg: SessionMessage = {
         id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -399,12 +499,18 @@ export default function App() {
         appendAccountMessage(prev, targetAccount.id, replyMsg)
       );
     } catch (err) {
+      if (isAbortError(err)) {
+        return;
+      }
       const msg =
         err instanceof Error
           ? err.message
           : "Terjadi kesalahan saat menghubungi server AI.";
       setErrorByAccount((prev) => ({ ...prev, [targetAccount.id]: msg }));
     } finally {
+      if (accountAbortControllersRef.current[targetAccount.id] === controller) {
+        delete accountAbortControllersRef.current[targetAccount.id];
+      }
       setLoadingByAccount((prev) => ({ ...prev, [targetAccount.id]: false }));
     }
   };
@@ -538,7 +644,53 @@ export default function App() {
     }
   };
 
-  // --- Muse Chat Bridge Execution (Uses composeEffectiveAgentMemory + Episodic Bus Sync) ---
+  // --- Muse Chat Bridge Execution (AbortController Brake + Per-Turn Confirmation + Telemetry) ---
+  const handleStopRelay = () => {
+    relayStopRequestedRef.current = true;
+    if (bridgeAbortControllerRef.current) {
+      bridgeAbortControllerRef.current.abort();
+      bridgeAbortControllerRef.current = null;
+    }
+    if (pendingRelayResolverRef.current) {
+      const resolve = pendingRelayResolverRef.current;
+      pendingRelayResolverRef.current = null;
+      resolve({ proceed: false, instruction: "" });
+    }
+    pendingRelayTurnRef.current = null;
+    setPendingRelayTurn(null);
+    setActiveRelayStepLabel(null);
+  };
+
+  const awaitRelayTurnConfirmation = (
+    turnState: PendingRelayTurnState
+  ): Promise<{ proceed: boolean; instruction: string }> => {
+    pendingRelayTurnRef.current = turnState;
+    setPendingRelayTurn(turnState);
+    setActiveRelayStepLabel(null);
+    return new Promise((resolve) => {
+      pendingRelayResolverRef.current = resolve;
+    });
+  };
+
+  const handleChangePendingRelayInstruction = (nextText: string) => {
+    setPendingRelayTurn((prev) => {
+      if (!prev) return null;
+      const updated = { ...prev, instructionDraft: nextText };
+      pendingRelayTurnRef.current = updated;
+      return updated;
+    });
+  };
+
+  const handleConfirmNextRelayTurn = () => {
+    if (!pendingRelayResolverRef.current) return;
+    const resolve = pendingRelayResolverRef.current;
+    const draft = pendingRelayTurnRef.current?.instructionDraft ?? "";
+    pendingRelayResolverRef.current = null;
+    pendingRelayTurnRef.current = null;
+    setPendingRelayTurn(null);
+    resolve({ proceed: true, instruction: draft });
+  };
+
   const executeSingleBridgeTurn = async (
     bridge: BridgeChannel,
     speakerAccount: MuseAccount,
@@ -546,6 +698,13 @@ export default function App() {
     currentMessages: BridgeMessage[],
     customInstruction?: string
   ): Promise<BridgeMessage | null> => {
+    if (relayStopRequestedRef.current) {
+      return null;
+    }
+
+    const controller = new AbortController();
+    bridgeAbortControllerRef.current = controller;
+
     setActiveRelayStepLabel(
       `${speakerAccount.name} (${speakerAccount.handle}) sedang menanggapi di jembatan...`
     );
@@ -559,100 +718,170 @@ export default function App() {
       sharedCortex
     );
 
-    const response = await fetch("/api/muse/bridge-turn", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Requested-With": "MuseHub",
-      },
-      body: JSON.stringify({
-        targetAccount: {
-          id: speakerAccount.id,
-          name: speakerAccount.name,
-          handle: speakerAccount.handle,
-          role: speakerAccount.role,
-          systemPrompt: speakerAccount.systemPrompt,
-          memoryContext: speakerEffectiveMemory,
+    try {
+      const response = await fetch("/api/muse/bridge-turn", {
+        method: "POST",
+        signal: controller.signal,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "MuseHub",
         },
-        partnerAccounts: partnerAccounts.map((p) => ({
-          id: p.id,
-          name: p.name,
-          handle: p.handle,
-          role: p.role,
-          systemPrompt: p.systemPrompt,
-          memoryContext: composeEffectiveAgentMemory(p, sharedCortex),
-        })),
-        bridgeTopic: bridge.topic,
-        threadMessages: currentMessages.map((m) => ({
-          senderName: m.senderName,
-          senderHandle: m.senderHandle,
-          content: m.content,
-        })),
-        instruction: customInstruction,
-      }),
-    });
-
-    const data = (await response.json()) as { reply?: string; error?: string };
-    if (!response.ok || !data.reply) {
-      throw new Error(
-        data.error ||
-          `Gagal memproses giliran jembatan untuk ${speakerAccount.name}.`
-      );
-    }
-
-    const turnTime = nowTime();
-    const newBridgeMsg: BridgeMessage = {
-      id: `bm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      senderType: "muse_account",
-      accountId: speakerAccount.id,
-      senderName: speakerAccount.name,
-      senderHandle: speakerAccount.handle,
-      targetAccountHandle: nextPartnerHandle,
-      content: data.reply,
-      timestamp: turnTime,
-    };
-
-    setBridges((prev) =>
-      prev.map((b) =>
-        b.id === bridge.id
-          ? {
-              ...b,
-              messages: [...b.messages, newBridgeMsg],
-              updatedAt: turnTime,
-            }
-          : b
-      )
-    );
-
-    if (bridge.autoSyncMemory) {
-      setAccounts((prev) =>
-        prev.map((acc) => {
-          if (!bridge.participantIds.includes(acc.id)) return acc;
-          const summaryNote = `• [${bridge.name}] ${speakerAccount.handle}: ${data.reply!.slice(0, 120)}...`;
-          return {
-            ...acc,
-            lastActiveAt: turnTime,
-            memoryContext: appendBoundedMemoryNote(
-              acc.memoryContext,
-              summaryNote
-            ),
-          };
-        })
-      );
-
-      setSharedCortex((prev) => ({
-        ...prev,
-        episodicBus: appendEpisodicEntry(prev.episodicBus, {
-          containerId: speakerAccount.containerId,
-          accountName: speakerAccount.name,
-          projectId: (speakerAccount.subscribedCapsuleIds ?? [])[0],
-          decisionSummary: `[${bridge.name}] ${data.reply!.slice(0, 180)}`,
-          timestamp: turnTime,
+        body: JSON.stringify({
+          targetAccount: {
+            id: speakerAccount.id,
+            name: speakerAccount.name,
+            handle: speakerAccount.handle,
+            role: speakerAccount.role,
+            systemPrompt: speakerAccount.systemPrompt,
+            memoryContext: speakerEffectiveMemory,
+          },
+          partnerAccounts: partnerAccounts.map((p) => ({
+            id: p.id,
+            name: p.name,
+            handle: p.handle,
+            role: p.role,
+            systemPrompt: p.systemPrompt,
+            memoryContext: composeEffectiveAgentMemory(p, sharedCortex),
+          })),
+          bridgeTopic: bridge.topic,
+          threadMessages: currentMessages.map((m) => ({
+            senderName: m.senderName,
+            senderHandle: m.senderHandle,
+            content: m.content,
+          })),
+          instruction: customInstruction,
         }),
-      }));
-    }
+      });
 
-    return newBridgeMsg;
+      const data = (await response.json()) as {
+        reply?: string;
+        error?: string;
+        usage?: { estimatedTokens?: number };
+      };
+      if (!response.ok || !data.reply) {
+        throw new Error(
+          data.error ||
+            `Gagal memproses giliran jembatan untuk ${speakerAccount.name}.`
+        );
+      }
+
+      const fallbackEstimate = Math.ceil(
+        (speakerEffectiveMemory.length +
+          bridge.topic.length +
+          data.reply.length) /
+          4
+      );
+      recordApiUsage(data.usage?.estimatedTokens ?? fallbackEstimate);
+
+      const turnTime = nowTime();
+      const newBridgeMsg: BridgeMessage = {
+        id: `bm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        senderType: "muse_account",
+        accountId: speakerAccount.id,
+        senderName: speakerAccount.name,
+        senderHandle: speakerAccount.handle,
+        targetAccountHandle: nextPartnerHandle,
+        content: data.reply,
+        timestamp: turnTime,
+      };
+
+      setBridges((prev) =>
+        prev.map((b) =>
+          b.id === bridge.id
+            ? {
+                ...b,
+                messages: [...b.messages, newBridgeMsg],
+                updatedAt: turnTime,
+              }
+            : b
+        )
+      );
+
+      if (bridge.autoSyncMemory) {
+        setAccounts((prev) =>
+          prev.map((acc) => {
+            if (!bridge.participantIds.includes(acc.id)) return acc;
+            const summaryNote = `• [${bridge.name}] ${speakerAccount.handle}: ${data.reply!.slice(0, 120)}...`;
+            return {
+              ...acc,
+              lastActiveAt: turnTime,
+              memoryContext: appendBoundedMemoryNote(
+                acc.memoryContext,
+                summaryNote
+              ),
+            };
+          })
+        );
+
+        setSharedCortex((prev) => ({
+          ...prev,
+          episodicBus: appendEpisodicEntry(prev.episodicBus, {
+            containerId: speakerAccount.containerId,
+            accountName: speakerAccount.name,
+            projectId: (speakerAccount.subscribedCapsuleIds ?? [])[0],
+            decisionSummary: `[${bridge.name}] ${data.reply!.slice(0, 180)}`,
+            timestamp: turnTime,
+          }),
+        }));
+      }
+
+      return newBridgeMsg;
+    } finally {
+      if (bridgeAbortControllerRef.current === controller) {
+        bridgeAbortControllerRef.current = null;
+      }
+    }
+  };
+
+  const executeRelayQueueWithBrake = async (
+    bridge: BridgeChannel,
+    relayQueue: MuseAccount[],
+    initialThread: BridgeMessage[],
+    firstTurnInstruction?: string,
+    pauseOnFirstTurn = false
+  ) => {
+    let runningThread = [...initialThread];
+    for (let i = 0; i < relayQueue.length; i++) {
+      if (relayStopRequestedRef.current) break;
+
+      const speaker = relayQueue[i];
+      const nextPartner = relayQueue[(i + 1) % relayQueue.length]?.handle;
+      const defaultInstruction =
+        i === 0
+          ? firstTurnInstruction ||
+            `Lanjutkan diskusi pada kanal "${bridge.name}" sesuai peran ${speaker.role}.`
+          : `Tanggapi masukan dari ${relayQueue[i - 1].name} (${relayQueue[i - 1].handle}) dan lengkapi dari sudut pandang peran Anda.`;
+
+      let resolvedInstruction = defaultInstruction;
+
+      if (pausePerTurnRef.current && (pauseOnFirstTurn || i > 0)) {
+        const decision = await awaitRelayTurnConfirmation({
+          bridgeId: bridge.id,
+          nextSpeakerName: speaker.name,
+          nextSpeakerHandle: speaker.handle,
+          nextSpeakerContainerId: speaker.containerId,
+          stepNumber: i + 1,
+          totalSteps: relayQueue.length,
+          instructionDraft: defaultInstruction,
+        });
+        if (!decision.proceed || relayStopRequestedRef.current) {
+          break;
+        }
+        resolvedInstruction =
+          decision.instruction.trim() || defaultInstruction;
+      }
+
+      const created = await executeSingleBridgeTurn(
+        bridge,
+        speaker,
+        relayQueue.length > 1 ? nextPartner : undefined,
+        runningThread,
+        resolvedInstruction
+      );
+      if (created) {
+        runningThread = [...runningThread, created];
+      }
+    }
   };
 
   const handleSendBridgeOperatorPrompt = async (
@@ -664,6 +893,7 @@ export default function App() {
     const bridge = bridges.find((b) => b.id === bridgeId);
     if (!bridge) return;
 
+    relayStopRequestedRef.current = false;
     setBridgeError(null);
     const ts = nowTime();
     const operatorMsg: BridgeMessage = {
@@ -675,7 +905,7 @@ export default function App() {
       timestamp: ts,
     };
 
-    let runningThread = [...bridge.messages, operatorMsg];
+    const runningThread = [...bridge.messages, operatorMsg];
     setBridges((prev) =>
       prev.map((b) =>
         b.id === bridgeId
@@ -701,31 +931,25 @@ export default function App() {
         }
       } else {
         const relayQueue = getNextRelayAccounts(bridge, accounts, 3);
-        for (let i = 0; i < relayQueue.length; i++) {
-          const speaker = relayQueue[i];
-          const nextPartner =
-            relayQueue[(i + 1) % relayQueue.length]?.handle;
-          const created = await executeSingleBridgeTurn(
-            bridge,
-            speaker,
-            relayQueue.length > 1 ? nextPartner : undefined,
-            runningThread,
-            i === 0
-              ? prompt
-              : `Tanggapi masukan dari ${relayQueue[i - 1].name} (${relayQueue[i - 1].handle}) dan lengkapi dari sudut pandang peran Anda.`
-          );
-          if (created) {
-            runningThread = [...runningThread, created];
-          }
-        }
+        await executeRelayQueueWithBrake(
+          bridge,
+          relayQueue,
+          runningThread,
+          prompt,
+          false
+        );
       }
     } catch (err) {
-      setBridgeError(
-        err instanceof Error
-          ? err.message
-          : "Gagal menjalankan komunikasi Muse Chat Bridge."
-      );
+      if (!isAbortError(err)) {
+        setBridgeError(
+          err instanceof Error
+            ? err.message
+            : "Gagal menjalankan komunikasi Muse Chat Bridge."
+        );
+      }
     } finally {
+      pendingRelayTurnRef.current = null;
+      setPendingRelayTurn(null);
       setActiveRelayStepLabel(null);
     }
   };
@@ -738,6 +962,7 @@ export default function App() {
     const speaker = accounts.find((a) => a.id === accountId);
     if (!bridge || !speaker) return;
 
+    relayStopRequestedRef.current = false;
     setBridgeError(null);
     try {
       const otherHandle = bridge.participantIds
@@ -750,11 +975,13 @@ export default function App() {
         bridge.messages
       );
     } catch (err) {
-      setBridgeError(
-        err instanceof Error
-          ? err.message
-          : "Gagal memicu respons akun di Muse Chat Bridge."
-      );
+      if (!isAbortError(err)) {
+        setBridgeError(
+          err instanceof Error
+            ? err.message
+            : "Gagal memicu respons akun di Muse Chat Bridge."
+        );
+      }
     } finally {
       setActiveRelayStepLabel(null);
     }
@@ -764,30 +991,28 @@ export default function App() {
     const bridge = bridges.find((b) => b.id === bridgeId);
     if (!bridge) return;
 
+    relayStopRequestedRef.current = false;
     setBridgeError(null);
-    let runningThread = [...bridge.messages];
     try {
       const relayQueue = getNextRelayAccounts(bridge, accounts, 3);
-      for (let i = 0; i < relayQueue.length; i++) {
-        const speaker = relayQueue[i];
-        const nextPartner = relayQueue[(i + 1) % relayQueue.length]?.handle;
-        const created = await executeSingleBridgeTurn(
-          bridge,
-          speaker,
-          relayQueue.length > 1 ? nextPartner : undefined,
-          runningThread
-        );
-        if (created) {
-          runningThread = [...runningThread, created];
-        }
-      }
-    } catch (err) {
-      setBridgeError(
-        err instanceof Error
-          ? err.message
-          : "Gagal menjalankan relay otomatis antar akun."
+      await executeRelayQueueWithBrake(
+        bridge,
+        relayQueue,
+        bridge.messages,
+        undefined,
+        true
       );
+    } catch (err) {
+      if (!isAbortError(err)) {
+        setBridgeError(
+          err instanceof Error
+            ? err.message
+            : "Gagal menjalankan relay otomatis antar akun."
+        );
+      }
     } finally {
+      pendingRelayTurnRef.current = null;
+      setPendingRelayTurn(null);
       setActiveRelayStepLabel(null);
     }
   };
@@ -844,6 +1069,7 @@ export default function App() {
       const data = (await response.json()) as {
         distilled?: DistilledPatternPayload;
         error?: string;
+        usage?: { estimatedTokens?: number };
       };
 
       if (!response.ok || !data.distilled) {
@@ -851,6 +1077,10 @@ export default function App() {
           data.error || "Gagal mengekstrak pola teknis ke Shared Cortex."
         );
       }
+
+      recordApiUsage(
+        data.usage?.estimatedTokens ?? Math.ceil((trimmed.length + 400) / 4)
+      );
 
       const distilled = data.distilled;
 
@@ -1213,10 +1443,15 @@ export default function App() {
 
       setAccounts((prev) => [...prev, newAcc]);
       setPaneAccountIds((prev) => [...prev, newAcc.id]);
-      setBrowserTabs((prev) => [
-        ...prev,
-        createDefaultBrowserTab(newAcc.id, cleanPortalUrl),
-      ]);
+      setBrowserTabs((prev) =>
+        openOrFocusBrowserTab(
+          prev,
+          newAcc.id,
+          cleanPortalUrl,
+          maxActiveIframes,
+          Date.now()
+        )
+      );
       setActiveTabAccountId(newAcc.id);
     }
 
@@ -1239,6 +1474,7 @@ export default function App() {
   };
 
   const handleDeleteAccount = (accountId: string) => {
+    handleAbortAccountRequest(accountId);
     const targetAcc = accounts.find((a) => a.id === accountId);
     if (targetAcc?.containerId) {
       fetch("/api/muse/clear-container-cookies", {
@@ -1273,16 +1509,15 @@ export default function App() {
 
   const handleJumpToBrowserAccount = (accountId: string) => {
     const targetAcc = accounts.find((a) => a.id === accountId);
-    setBrowserTabs((prev) => {
-      if (prev.some((t) => t.accountId === accountId)) return prev;
-      return [
-        ...prev,
-        createDefaultBrowserTab(
-          accountId,
-          targetAcc?.portalUrl || "https://muse.ai/"
-        ),
-      ];
-    });
+    setBrowserTabs((prev) =>
+      openOrFocusBrowserTab(
+        prev,
+        accountId,
+        targetAcc?.portalUrl || "https://muse.ai/",
+        maxActiveIframes,
+        Date.now()
+      )
+    );
     setActiveTabAccountId(accountId);
     setActiveSection("browser");
     setMobileDrawerOpen(false);
@@ -1305,20 +1540,49 @@ export default function App() {
     handleJumpToWorkspaceAccount(accountId);
   };
 
-  // --- Multi-Tab Web Browser Handlers ---
+  // --- Multi-Tab Web Browser + LRU Hibernation Handlers ---
+  const handleSelectBrowserTab = (accountId: string) => {
+    setActiveTabAccountId(accountId);
+    setBrowserTabs((prev) =>
+      prev.map((t) =>
+        t.accountId === accountId && t.status !== "hibernated"
+          ? { ...t, lastAccessedAt: Date.now() }
+          : t
+      )
+    );
+  };
+
   const handleOpenBrowserTab = (accountId: string) => {
     const targetAcc = accounts.find((a) => a.id === accountId);
-    setBrowserTabs((prev) => {
-      if (prev.some((t) => t.accountId === accountId)) return prev;
-      return [
-        ...prev,
-        createDefaultBrowserTab(
-          accountId,
-          targetAcc?.portalUrl || "https://muse.ai/"
-        ),
-      ];
-    });
+    setBrowserTabs((prev) =>
+      openOrFocusBrowserTab(
+        prev,
+        accountId,
+        targetAcc?.portalUrl || "https://muse.ai/",
+        maxActiveIframes,
+        Date.now()
+      )
+    );
     setActiveTabAccountId(accountId);
+  };
+
+  const handleChangeMaxActiveIframes = (nextMax: number) => {
+    const clamped = clampMaxActiveIframes(nextMax);
+    setMaxActiveIframes(clamped);
+    setBrowserTabs((prev) =>
+      rebalanceActiveTabs(prev, activeTabAccountId, clamped)
+    );
+  };
+
+  const handleHibernateBrowserTab = (accountId: string) => {
+    setBrowserTabs((prev) => hibernateBrowserTab(prev, accountId));
+  };
+
+  const handleWakeBrowserTab = (accountId: string) => {
+    setActiveTabAccountId(accountId);
+    setBrowserTabs((prev) =>
+      wakeAndFocusBrowserTab(prev, accountId, maxActiveIframes, Date.now())
+    );
   };
 
   const handleCloseBrowserTab = (accountId: string) => {
@@ -1338,13 +1602,19 @@ export default function App() {
   ): string | undefined => {
     const existing = browserTabs.find((t) => t.accountId === accountId);
     if (!existing) return undefined;
-    const validationCheck = navigateBrowserTab(existing, rawUrl);
+    const validationCheck = navigateBrowserTab(existing, rawUrl, Date.now());
     if (validationCheck.error) {
       return validationCheck.error;
     }
     setBrowserTabs((prev) =>
-      prev.map((t) =>
-        t.accountId === accountId ? navigateBrowserTab(t, rawUrl).tab : t
+      rebalanceActiveTabs(
+        prev.map((t) =>
+          t.accountId === accountId
+            ? navigateBrowserTab(t, rawUrl, Date.now()).tab
+            : t
+        ),
+        accountId,
+        maxActiveIframes
       )
     );
     return undefined;
@@ -1395,7 +1665,7 @@ export default function App() {
     });
   };
 
-  // --- Workspace Backup Export & Validated v5 Import ---
+  // --- Workspace Backup Export & v5.1 Non-Destructive Smart Merge / Full Replace ---
   const handleExportWorkspaceJson = () => {
     const snapshot: PersistedWorkspaceState = {
       accounts,
@@ -1404,6 +1674,7 @@ export default function App() {
       paneAccountIds,
       browserTabs,
       activeTabAccountId,
+      maxActiveIframes,
       operatorNotes,
       sharedCortex,
     };
@@ -1420,13 +1691,112 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
-  const handleImportWorkspaceJson = (rawJsonText: string): string | undefined => {
+  const handlePreviewWorkspaceBackup = (
+    rawJsonText: string
+  ): BackupImportPreviewResult => {
     try {
       const parsed = JSON.parse(rawJsonText) as unknown;
+      const preview = previewWorkspaceBackupMerge(
+        {
+          accounts,
+          bridges,
+          operatorNotes,
+          sharedCortex,
+        },
+        parsed
+      );
+      if (!preview.valid || !preview.summary) {
+        return {
+          valid: false,
+          error: preview.error || "Struktur file cadangan tidak valid.",
+        };
+      }
+      const rawObj = parsed as {
+        accounts?: unknown[];
+        bridges?: unknown[];
+        operatorNotes?: unknown[];
+        sharedCortex?: { projectCapsules?: unknown[] };
+      };
+      return {
+        valid: true,
+        summary: preview.summary,
+        totalIncomingAccounts: Array.isArray(rawObj.accounts)
+          ? rawObj.accounts.length
+          : 0,
+        totalIncomingCapsules: Array.isArray(
+          rawObj.sharedCortex?.projectCapsules
+        )
+          ? rawObj.sharedCortex.projectCapsules.length
+          : 0,
+        totalIncomingNotes: Array.isArray(rawObj.operatorNotes)
+          ? rawObj.operatorNotes.length
+          : 0,
+        totalIncomingBridges: Array.isArray(rawObj.bridges)
+          ? rawObj.bridges.length
+          : 0,
+      };
+    } catch {
+      return {
+        valid: false,
+        error: "Format file JSON tidak dapat dibaca.",
+      };
+    }
+  };
+
+  const handleApplyWorkspaceBackup = (
+    rawJsonText: string,
+    mode: "merge" | "replace"
+  ): { ok: boolean; message: string } => {
+    try {
+      const parsed = JSON.parse(rawJsonText) as unknown;
+
+      if (mode === "merge") {
+        const result = mergeWorkspaceBackupPayload(
+          {
+            accounts,
+            bridges,
+            operatorNotes,
+            sharedCortex,
+          },
+          parsed
+        );
+        if (!result.valid || !result.merged || !result.summary) {
+          return {
+            ok: false,
+            message:
+              result.error || "Gagal menggabungkan file cadangan JSON.",
+          };
+        }
+
+        const { merged, summary } = result;
+        setSharedCortex(merged.sharedCortex);
+        setAccounts(merged.accounts);
+        setBridges(merged.bridges);
+        setOperatorNotes(merged.operatorNotes);
+        if (!selectedNoteId && merged.operatorNotes[0]) {
+          setSelectedNoteId(merged.operatorNotes[0].id);
+        }
+        setPaneAccountIds((prev) => {
+          const addedIds = merged.accounts
+            .map((a) => a.id)
+            .filter((id) => !prev.includes(id));
+          return [...prev, ...addedIds];
+        });
+
+        return {
+          ok: true,
+          message: `Gabungkan Aman selesai: +${summary.addedAccounts} akun baru, +${summary.addedCapsules} kapsul baru (${summary.updatedCapsules} diperbarui), +${summary.addedNotes} catatan baru.`,
+        };
+      }
+
       const check = validateWorkspaceBackupPayload(parsed);
       if (!check.valid) {
-        return check.error;
+        return {
+          ok: false,
+          message: check.error || "File cadangan JSON tidak valid.",
+        };
       }
+
       const validData = parsed as Partial<PersistedWorkspaceState>;
       const nextCortex = isValidSharedCortexState(validData.sharedCortex)
         ? validData.sharedCortex
@@ -1437,7 +1807,11 @@ export default function App() {
       );
       const nextBridges = validData.bridges ?? [];
       const nextNotes = validData.operatorNotes ?? operatorNotes;
-      const nextTabs = buildInitialBrowserTabs(nextAccounts);
+      const nextTabs = rebalanceActiveTabs(
+        buildInitialBrowserTabs(nextAccounts),
+        nextAccounts[0]?.id ?? "",
+        maxActiveIframes
+      );
 
       setSharedCortex(nextCortex);
       setAccounts(nextAccounts);
@@ -1447,9 +1821,20 @@ export default function App() {
       setPaneAccountIds(nextAccounts.map((a) => a.id));
       setBrowserTabs(nextTabs);
       setActiveTabAccountId(nextTabs[0]?.accountId ?? "");
-      return undefined;
+      if (nextBridges[0]) {
+        setSelectedBridgeId(nextBridges[0].id);
+      }
+
+      return {
+        ok: true,
+        message:
+          "Seluruh ruang kerja, Shared Cortex, & catatan berhasil dipulihkan (Full Replace).",
+      };
     } catch {
-      return "Format file JSON tidak dapat dibaca.";
+      return {
+        ok: false,
+        message: "Format file JSON tidak dapat dibaca.",
+      };
     }
   };
 
@@ -1470,6 +1855,9 @@ export default function App() {
   };
 
   const handleDeleteBridge = (bridgeId: string) => {
+    if (pendingRelayTurn?.bridgeId === bridgeId) {
+      handleStopRelay();
+    }
     const remaining = bridges.filter((b) => b.id !== bridgeId);
     setBridges(remaining);
     if (selectedBridgeId === bridgeId) {
@@ -1478,6 +1866,7 @@ export default function App() {
   };
 
   const handleResetDemoData = () => {
+    handleStopRelay();
     const seedTabs = buildInitialBrowserTabs(INITIAL_MUSE_ACCOUNTS);
     setAccounts(INITIAL_MUSE_ACCOUNTS);
     setBridges(INITIAL_BRIDGE_CHANNELS);
@@ -1486,6 +1875,7 @@ export default function App() {
     setPaneAccountIds(INITIAL_MUSE_ACCOUNTS.map((a) => a.id));
     setBrowserTabs(seedTabs);
     setActiveTabAccountId(seedTabs[0]?.accountId ?? "");
+    setMaxActiveIframes(DEFAULT_MAX_ACTIVE_IFRAMES);
     setSelectedBridgeId(INITIAL_BRIDGE_CHANNELS[0].id);
     setOperatorNotes(INITIAL_OPERATOR_NOTES);
     setSelectedNoteId(INITIAL_OPERATOR_NOTES[0].id);
@@ -1896,30 +2286,48 @@ export default function App() {
               bridges={bridges}
               browserTabs={browserTabs}
               activeTabAccountId={activeTabAccountId}
+              maxActiveIframes={maxActiveIframes}
               sharedCortex={sharedCortex}
               loadingByAccount={loadingByAccount}
-              onSelectTabAccount={(id) => setActiveTabAccountId(id)}
+              onSelectTabAccount={handleSelectBrowserTab}
               onOpenAccountTab={handleOpenBrowserTab}
               onCloseAccountTab={handleCloseBrowserTab}
+              onChangeMaxActiveIframes={handleChangeMaxActiveIframes}
+              onHibernateTab={handleHibernateBrowserTab}
+              onWakeTab={handleWakeBrowserTab}
               onNavigateTab={handleNavigateBrowserTab}
               onReloadTab={(id) =>
                 setBrowserTabs((prev) =>
-                  prev.map((t) =>
-                    t.accountId === id ? reloadBrowserTab(t) : t
+                  rebalanceActiveTabs(
+                    prev.map((t) =>
+                      t.accountId === id ? reloadBrowserTab(t, Date.now()) : t
+                    ),
+                    id,
+                    maxActiveIframes
                   )
                 )
               }
               onBackTab={(id) =>
                 setBrowserTabs((prev) =>
-                  prev.map((t) =>
-                    t.accountId === id ? goBackBrowserTab(t) : t
+                  rebalanceActiveTabs(
+                    prev.map((t) =>
+                      t.accountId === id ? goBackBrowserTab(t, Date.now()) : t
+                    ),
+                    id,
+                    maxActiveIframes
                   )
                 )
               }
               onForwardTab={(id) =>
                 setBrowserTabs((prev) =>
-                  prev.map((t) =>
-                    t.accountId === id ? goForwardBrowserTab(t) : t
+                  rebalanceActiveTabs(
+                    prev.map((t) =>
+                      t.accountId === id
+                        ? goForwardBrowserTab(t, Date.now())
+                        : t
+                    ),
+                    id,
+                    maxActiveIframes
                   )
                 )
               }
@@ -1946,6 +2354,8 @@ export default function App() {
               paneAccountIds={paneAccountIds}
               loadingByAccount={loadingByAccount}
               errorByAccount={errorByAccount}
+              telemetry={sessionTelemetry}
+              onAbortAccountRequest={handleAbortAccountRequest}
               onChangeLayoutMode={(mode) => setLayoutMode(mode)}
               onChangePaneAccount={(paneIdx, accId) => {
                 setPaneAccountIds((prev) => {
@@ -2001,6 +2411,13 @@ export default function App() {
               selectedBridgeId={selectedBridgeId}
               activeRelayStepLabel={activeRelayStepLabel}
               bridgeError={bridgeError}
+              telemetry={sessionTelemetry}
+              pausePerTurn={pausePerTurn}
+              onTogglePausePerTurn={() => setPausePerTurn((prev) => !prev)}
+              pendingRelayTurn={pendingRelayTurn}
+              onChangePendingInstruction={handleChangePendingRelayInstruction}
+              onConfirmNextTurn={handleConfirmNextRelayTurn}
+              onStopRelay={handleStopRelay}
               onSelectBridge={(id) => setSelectedBridgeId(id)}
               onCreateBridge={handleCreateBridge}
               onDeleteBridge={handleDeleteBridge}
@@ -2069,7 +2486,8 @@ export default function App() {
               }
               onPromoteNoteToCapsule={handlePromoteNoteToCapsule}
               onExportWorkspaceJson={handleExportWorkspaceJson}
-              onImportWorkspaceJson={handleImportWorkspaceJson}
+              onPreviewWorkspaceBackup={handlePreviewWorkspaceBackup}
+              onApplyWorkspaceBackup={handleApplyWorkspaceBackup}
             />
           )}
 

@@ -1,5 +1,24 @@
 import { isValidContainerId } from "./museBrowserLogic";
-import { isValidSharedCortexState } from "./sharedCortexLogic";
+import type { BridgeChannel, MuseAccount } from "./museWorkspaceLogic";
+import {
+  getNextAvailableContainerId,
+  normalizeHandle,
+} from "./museWorkspaceLogic";
+import type {
+  EpisodicEntry,
+  ProjectCapsule,
+  SharedCortexState,
+} from "./sharedCortexLogic";
+import {
+  ACCENT_COLOR_OPTIONS,
+  MAX_EPISODIC_ENTRIES,
+  MAX_EPISODIC_TOTAL_CHARS,
+  clampCapsuleFields,
+  clampGlobalDna,
+  isValidSharedCortexState,
+  normalizeAccentColor,
+  normalizeCapsuleSlug,
+} from "./sharedCortexLogic";
 
 export type NoteCategory = "ide" | "riset" | "agenda" | "konten" | "pribadi";
 
@@ -383,4 +402,378 @@ export function validateWorkspaceBackupPayload(raw: unknown): {
     }
   }
   return { valid: true };
+}
+
+export interface WorkspaceMergeSnapshot {
+  accounts: MuseAccount[];
+  bridges: BridgeChannel[];
+  operatorNotes: OperatorNote[];
+  sharedCortex: SharedCortexState;
+}
+
+export interface ReallocatedContainerRecord {
+  accountName: string;
+  fromContainerId: string;
+  toContainerId: string;
+}
+
+export interface WorkspaceMergeSummary {
+  addedAccounts: number;
+  skippedExistingAccounts: number;
+  reallocatedContainers: ReallocatedContainerRecord[];
+  addedCapsules: number;
+  updatedCapsules: number;
+  keptNewerLocalCapsules: number;
+  addedNotes: number;
+  addedEpisodicEntries: number;
+  addedBridges: number;
+}
+
+function compareBackupTimestamps(localTs: string, incomingTs: string): number {
+  const cleanLocal = (localTs || "").trim();
+  const cleanIncoming = (incomingTs || "").trim();
+  if (!cleanLocal && cleanIncoming) return 1;
+  if (cleanLocal && !cleanIncoming) return -1;
+  if (cleanLocal === cleanIncoming) return 0;
+
+  const parsedLocal = Date.parse(cleanLocal);
+  const parsedIncoming = Date.parse(cleanIncoming);
+  if (!Number.isNaN(parsedLocal) && !Number.isNaN(parsedIncoming)) {
+    return parsedIncoming - parsedLocal;
+  }
+
+  // Fallback for "HH:MM" or "YYYY-MM-DD HH:MM" lexicographical comparison
+  return cleanIncoming.localeCompare(cleanLocal);
+}
+
+function clampMergedEpisodicBus(entries: EpisodicEntry[]): EpisodicEntry[] {
+  const deduped: EpisodicEntry[] = [];
+  const seenIds = new Set<string>();
+  for (const item of entries) {
+    if (!item || !item.id || seenIds.has(item.id)) continue;
+    const cleanDecision = item.decisionSummary
+      .trim()
+      .replace(/\s+/g, " ")
+      .slice(0, 240);
+    if (!cleanDecision) continue;
+    seenIds.add(item.id);
+    deduped.push({
+      ...item,
+      accountName: item.accountName.trim().slice(0, 60),
+      decisionSummary: cleanDecision,
+    });
+    if (deduped.length >= MAX_EPISODIC_ENTRIES) break;
+  }
+
+  const bounded: EpisodicEntry[] = [];
+  let runningChars = 0;
+  for (const item of deduped) {
+    const lineCost =
+      item.containerId.length +
+      item.accountName.length +
+      item.decisionSummary.length +
+      item.timestamp.length +
+      10;
+    if (bounded.length > 0 && runningChars + lineCost > MAX_EPISODIC_TOTAL_CHARS) {
+      break;
+    }
+    if (runningChars + lineCost > MAX_EPISODIC_TOTAL_CHARS) {
+      const allowedLen = Math.max(
+        40,
+        MAX_EPISODIC_TOTAL_CHARS -
+          (item.containerId.length +
+            item.accountName.length +
+            item.timestamp.length +
+            10)
+      );
+      bounded.push({
+        ...item,
+        decisionSummary: item.decisionSummary.slice(0, allowedLen),
+      });
+      break;
+    }
+    bounded.push(item);
+    runningChars += lineCost;
+  }
+
+  return bounded;
+}
+
+/**
+ * Non-destructive Smart Upsert for MuseHub Studio JSON backups:
+ * - Upserts projectCapsules by id or slug (keeping whichever has newer updatedAt, never deleting local capsules).
+ * - Merges episodicBus (deduplicating by id, clamped to <= 15 entries / <= 1,200 chars).
+ * - Merges operatorNotes (deduplicating by id without overwriting existing local notes).
+ * - Appends new accounts without overwriting existing local accounts; reallocates colliding CTR-XX via getNextAvailableContainerId().
+ */
+export function mergeWorkspaceBackupPayload(
+  currentState: WorkspaceMergeSnapshot,
+  rawPayload: unknown
+): {
+  valid: boolean;
+  error?: string;
+  merged?: WorkspaceMergeSnapshot;
+  summary?: WorkspaceMergeSummary;
+} {
+  const check = validateWorkspaceBackupPayload(rawPayload);
+  if (!check.valid) {
+    return { valid: false, error: check.error };
+  }
+
+  const incoming = rawPayload as {
+    accounts: MuseAccount[];
+    bridges: BridgeChannel[];
+    operatorNotes?: OperatorNote[];
+    sharedCortex?: SharedCortexState;
+  };
+
+  const summary: WorkspaceMergeSummary = {
+    addedAccounts: 0,
+    skippedExistingAccounts: 0,
+    reallocatedContainers: [],
+    addedCapsules: 0,
+    updatedCapsules: 0,
+    keptNewerLocalCapsules: 0,
+    addedNotes: 0,
+    addedEpisodicEntries: 0,
+    addedBridges: 0,
+  };
+
+  // 1. Upsert Project Capsules by id or slug
+  const mergedCapsules: ProjectCapsule[] = currentState.sharedCortex.projectCapsules.map(
+    (c) => ({ ...c, sourceContainerIds: [...c.sourceContainerIds] })
+  );
+  const capsuleIdRemap = new Map<string, string>();
+
+  const incomingCapsules = incoming.sharedCortex?.projectCapsules ?? [];
+  for (const incCap of incomingCapsules) {
+    const normalizedSlug = normalizeCapsuleSlug(incCap.slug || incCap.name);
+    const matchIndex = mergedCapsules.findIndex(
+      (localCap) =>
+        localCap.id === incCap.id ||
+        normalizeCapsuleSlug(localCap.slug) === normalizedSlug
+    );
+
+    const clampedFields = clampCapsuleFields({
+      summary: incCap.summary,
+      architecturePatterns: incCap.architecturePatterns,
+      workflowRules: incCap.workflowRules,
+      lessonsLearned: incCap.lessonsLearned,
+    });
+
+    if (matchIndex >= 0) {
+      const existingCap = mergedCapsules[matchIndex];
+      capsuleIdRemap.set(incCap.id, existingCap.id);
+
+      const cmp = compareBackupTimestamps(
+        existingCap.updatedAt,
+        incCap.updatedAt || ""
+      );
+      if (cmp >= 0) {
+        mergedCapsules[matchIndex] = {
+          ...existingCap,
+          name: incCap.name.trim() || existingCap.name,
+          slug: existingCap.slug,
+          accentColor: normalizeAccentColor(
+            incCap.accentColor || existingCap.accentColor
+          ),
+          ...clampedFields,
+          updatedAt: incCap.updatedAt || existingCap.updatedAt,
+          sourceContainerIds: Array.from(
+            new Set([
+              ...existingCap.sourceContainerIds,
+              ...(incCap.sourceContainerIds ?? []),
+            ])
+          ),
+        };
+        summary.updatedCapsules += 1;
+      } else {
+        summary.keptNewerLocalCapsules += 1;
+      }
+    } else {
+      const addedCap: ProjectCapsule = {
+        id: incCap.id,
+        slug: normalizedSlug,
+        name: incCap.name.trim(),
+        accentColor: normalizeAccentColor(incCap.accentColor),
+        ...clampedFields,
+        updatedAt: incCap.updatedAt || "Baru saja",
+        sourceContainerIds: Array.from(
+          new Set(incCap.sourceContainerIds ?? [])
+        ),
+      };
+      mergedCapsules.push(addedCap);
+      capsuleIdRemap.set(incCap.id, addedCap.id);
+      summary.addedCapsules += 1;
+    }
+  }
+
+  // 2. Merge Episodic Bus (deduplicate by id, bounded <= 15 entries / <= 1,200 chars)
+  const localEpIds = new Set(
+    currentState.sharedCortex.episodicBus.map((ep) => ep.id)
+  );
+  const incomingEpisodic = incoming.sharedCortex?.episodicBus ?? [];
+  for (const ep of incomingEpisodic) {
+    if (ep && ep.id && !localEpIds.has(ep.id)) {
+      summary.addedEpisodicEntries += 1;
+    }
+  }
+  const mergedEpisodicBus = clampMergedEpisodicBus([
+    ...incomingEpisodic.map((ep) => ({
+      ...ep,
+      projectId: ep.projectId
+        ? capsuleIdRemap.get(ep.projectId) ?? ep.projectId
+        : undefined,
+    })),
+    ...currentState.sharedCortex.episodicBus,
+  ]);
+
+  // 3. Preserve local Global Engineering DNA unless empty
+  const mergedGlobalDna = currentState.sharedCortex.globalEngineeringDna.trim()
+    ? clampGlobalDna(currentState.sharedCortex.globalEngineeringDna)
+    : clampGlobalDna(incoming.sharedCortex?.globalEngineeringDna ?? "");
+
+  // 4. Merge Operator Notes (deduplicate by id, never overwrite local notes)
+  const mergedNotes: OperatorNote[] = [...currentState.operatorNotes];
+  const seenNoteIds = new Set(mergedNotes.map((n) => n.id));
+  for (const incNote of incoming.operatorNotes ?? []) {
+    if (seenNoteIds.has(incNote.id)) continue;
+    seenNoteIds.add(incNote.id);
+    mergedNotes.push({
+      ...incNote,
+      pinned: Boolean(incNote.pinned),
+      createdAt: incNote.createdAt || incNote.updatedAt || "Baru saja",
+      updatedAt: incNote.updatedAt || incNote.createdAt || "Baru saja",
+    });
+    summary.addedNotes += 1;
+  }
+
+  // 5. Merge Accounts (never overwrite existing local accounts; resolve CTR-XX collisions)
+  const mergedAccounts: MuseAccount[] = [...currentState.accounts];
+  const accountIdRemap = new Map<string, string>();
+  for (const localAcc of currentState.accounts) {
+    accountIdRemap.set(localAcc.id, localAcc.id);
+  }
+
+  for (let i = 0; i < incoming.accounts.length; i++) {
+    const incAcc = incoming.accounts[i];
+    const normIncHandle = normalizeHandle(incAcc.handle || incAcc.name);
+    const matchingLocal = mergedAccounts.find(
+      (loc) =>
+        loc.id === incAcc.id ||
+        normalizeHandle(loc.handle).toLowerCase() === normIncHandle.toLowerCase()
+    );
+
+    if (matchingLocal) {
+      accountIdRemap.set(incAcc.id, matchingLocal.id);
+      summary.skippedExistingAccounts += 1;
+      continue;
+    }
+
+    let finalContainerId = incAcc.containerId;
+    const containerCollision = mergedAccounts.some(
+      (loc) => loc.containerId === finalContainerId
+    );
+    if (containerCollision || !isValidContainerId(finalContainerId)) {
+      finalContainerId = getNextAvailableContainerId(mergedAccounts);
+      summary.reallocatedContainers.push({
+        accountName: incAcc.name,
+        fromContainerId: incAcc.containerId,
+        toContainerId: finalContainerId,
+      });
+    }
+
+    const mappedCapsuleIds = Array.isArray(incAcc.subscribedCapsuleIds)
+      ? Array.from(
+          new Set(
+            incAcc.subscribedCapsuleIds
+              .map((cid) => capsuleIdRemap.get(cid) ?? cid)
+              .filter((cid) => mergedCapsules.some((c) => c.id === cid))
+          )
+        )
+      : mergedCapsules.map((c) => c.id);
+
+    const hydratedNewAcc: MuseAccount = {
+      ...incAcc,
+      handle: normIncHandle || `@muse.${finalContainerId.toLowerCase()}`,
+      email:
+        typeof incAcc.email === "string" && incAcc.email.trim()
+          ? incAcc.email.trim()
+          : `${finalContainerId.toLowerCase()}@muse.local`,
+      portalUrl:
+        typeof incAcc.portalUrl === "string" && incAcc.portalUrl.trim()
+          ? incAcc.portalUrl.trim()
+          : "https://muse.ai/",
+      containerId: finalContainerId,
+      accentColor: incAcc.accentColor
+        ? normalizeAccentColor(incAcc.accentColor)
+        : ACCENT_COLOR_OPTIONS[
+            mergedAccounts.length % ACCENT_COLOR_OPTIONS.length
+          ].key,
+      inheritGlobalDna: incAcc.inheritGlobalDna !== false,
+      subscribedCapsuleIds: mappedCapsuleIds,
+      status: incAcc.status === "paused" ? "paused" : "active",
+      quickPrompts: Array.isArray(incAcc.quickPrompts)
+        ? incAcc.quickPrompts
+        : [],
+      lastActiveAt: incAcc.lastActiveAt || "Baru saja",
+    };
+
+    mergedAccounts.push(hydratedNewAcc);
+    accountIdRemap.set(incAcc.id, hydratedNewAcc.id);
+    summary.addedAccounts += 1;
+  }
+
+  // 6. Merge Bridge Channels (append non-colliding bridges with >= 2 valid participants)
+  const mergedBridges: BridgeChannel[] = [...currentState.bridges];
+  const seenBridgeIds = new Set(mergedBridges.map((b) => b.id));
+  for (const incBridge of incoming.bridges) {
+    if (seenBridgeIds.has(incBridge.id)) continue;
+    const remappedParticipants = Array.from(
+      new Set(
+        incBridge.participantIds
+          .map((pid) => accountIdRemap.get(pid) ?? pid)
+          .filter((pid) => mergedAccounts.some((a) => a.id === pid))
+      )
+    );
+    if (remappedParticipants.length < 2) continue;
+    seenBridgeIds.add(incBridge.id);
+    mergedBridges.push({
+      ...incBridge,
+      participantIds: remappedParticipants,
+      autoSyncMemory: Boolean(incBridge.autoSyncMemory),
+      updatedAt: incBridge.updatedAt || "Baru saja",
+    });
+    summary.addedBridges += 1;
+  }
+
+  return {
+    valid: true,
+    merged: {
+      accounts: mergedAccounts,
+      bridges: mergedBridges,
+      operatorNotes: mergedNotes,
+      sharedCortex: {
+        globalEngineeringDna: mergedGlobalDna,
+        projectCapsules: mergedCapsules,
+        episodicBus: mergedEpisodicBus,
+      },
+    },
+    summary,
+  };
+}
+
+export function previewWorkspaceBackupMerge(
+  currentState: WorkspaceMergeSnapshot,
+  rawPayload: unknown
+): {
+  valid: boolean;
+  error?: string;
+  summary?: WorkspaceMergeSummary;
+} {
+  const res = mergeWorkspaceBackupPayload(currentState, rawPayload);
+  if (!res.valid) {
+    return { valid: false, error: res.error };
+  }
+  return { valid: true, summary: res.summary };
 }

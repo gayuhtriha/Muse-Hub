@@ -16,7 +16,10 @@ import {
 } from "lucide-react";
 import type { MuseAccount } from "../utils/museWorkspaceLogic";
 import type { SharedCortexState } from "../utils/sharedCortexLogic";
-import { buildMuseWebBootstrapMarkdown } from "../utils/sharedCortexLogic";
+import {
+  buildMuseWebBootstrapMarkdown,
+  copyTextSafely,
+} from "../utils/sharedCortexLogic";
 
 export type CommandTargetSection =
   | "browser"
@@ -208,15 +211,15 @@ export function CommandPaletteModal({
       icon: "copy",
       run: async () => {
         const packet = buildMuseWebBootstrapMarkdown(acc, sharedCortex);
-        if (navigator.clipboard) {
-          await navigator.clipboard.writeText(packet);
-          setCopiedFeedback(
-            `Paket Bootstrap ${acc.containerId} (${acc.name}) berhasil disalin ke papan klip.`
-          );
-          setTimeout(() => {
-            onClose();
-          }, 900);
-        }
+        const copied = await copyTextSafely(packet);
+        setCopiedFeedback(
+          copied
+            ? `Paket Bootstrap ${acc.containerId} (${acc.name}) berhasil disalin ke papan klip.`
+            : `Papan klip dibatasi browser — buka tab Memori & Pola untuk mengunduh berkas.`
+        );
+        setTimeout(() => {
+          onClose();
+        }, 900);
       },
     }));
 

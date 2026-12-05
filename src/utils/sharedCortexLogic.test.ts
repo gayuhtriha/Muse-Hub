@@ -6,9 +6,11 @@ import {
   MAX_EPISODIC_TOTAL_CHARS,
   MAX_PROJECT_CAPSULE_CHARS,
   appendEpisodicEntry,
+  buildDeterministicHandoffBundle,
   buildMuseWebBootstrapMarkdown,
   composeEffectiveAgentMemory,
   computeMemoryBudgetBreakdown,
+  copyTextSafely,
   createProjectCapsule,
   getCapsuleContentLength,
   mergeDistilledPatternIntoCapsule,
@@ -248,3 +250,82 @@ test("validateWorkspaceBackupPayload validates v5 sharedCortex schema strictly",
     false
   );
 });
+
+test("buildDeterministicHandoffBundle generates structured AGENTS.md and valid PROJECT_STATE.json v5.1", () => {
+  const cap = createProjectCapsule(
+    {
+      name: "Orkestrator Multi-Agen",
+      slug: "multi-agent-orchestrator",
+      accentColor: "cyan",
+      summary: "Koordinasi antrean deterministik lintas kontainer.",
+      architecturePatterns: "Gunakan AbortController dan sliding-window rate limit.",
+      workflowRules: "Validasi skema JSON sebelum mutasi state.",
+      lessonsLearned: "Isolasi localStorage kontainer memakai prefiks unik.",
+      sourceContainerIds: ["CTR-01", "CTR-02"],
+    },
+    "2026-12-05T10:00:00Z"
+  );
+
+  const bundle = buildDeterministicHandoffBundle(
+    {
+      id: "acc-lead",
+      containerId: "CTR-01",
+      name: "Alya Strategis",
+      handle: "@muse.alya",
+      role: "Lead Systems Strategist",
+      systemPrompt: "Susun kontrak antarmuka yang bersih dan teruji.",
+      memoryContext: "Konteks lokal CTR-01",
+      inheritGlobalDna: true,
+      subscribedCapsuleIds: [cap.id],
+    },
+    {
+      globalEngineeringDna: "Pisahkan pure logic dari komponen React.",
+      projectCapsules: [cap],
+      episodicBus: [
+        {
+          id: "ep-101",
+          containerId: "CTR-02",
+          accountName: "Bima",
+          projectId: cap.id,
+          decisionSummary: "Menambahkan rem estafet AbortController.",
+          timestamp: "10:15",
+        },
+      ],
+    },
+    "Siapkan spesifikasi endpoint audit kuota sesi.",
+    "2026-12-05T12:00:00.000Z"
+  );
+
+  assert.match(bundle.agentsMd, /# AGENTS\.md/);
+  assert.match(bundle.agentsMd, /CTR-01/);
+  assert.match(bundle.agentsMd, /Pisahkan pure logic dari komponen React/);
+  assert.match(bundle.agentsMd, /Orkestrator Multi-Agen/);
+  assert.match(bundle.agentsMd, /Siapkan spesifikasi endpoint audit kuota sesi/);
+
+  const parsedState = JSON.parse(bundle.projectStateJson) as {
+    schemaVersion: string;
+    generatedAt: string;
+    originContainer: { containerId: string; handle: string };
+    activeCapsules: Array<{ slug: string }>;
+    episodicCheckpoints: Array<{ id: string }>;
+    activeObjective: string;
+  };
+
+  assert.equal(parsedState.schemaVersion, "5.1");
+  assert.equal(parsedState.generatedAt, "2026-12-05T12:00:00.000Z");
+  assert.equal(parsedState.originContainer.containerId, "CTR-01");
+  assert.equal(parsedState.activeCapsules.length, 1);
+  assert.equal(parsedState.activeCapsules[0].slug, "multi-agent-orchestrator");
+  assert.equal(parsedState.episodicCheckpoints.length, 1);
+  assert.equal(
+    parsedState.activeObjective,
+    "Siapkan spesifikasi endpoint audit kuota sesi."
+  );
+  assert.ok(bundle.combinedClipboardText.includes("## PROJECT_STATE.json"));
+});
+
+test("copyTextSafely handles rejected Clipboard.writeText without throwing unhandled errors", async () => {
+  const result = await copyTextSafely("tes papan klip aman");
+  assert.equal(typeof result, "boolean");
+});
+

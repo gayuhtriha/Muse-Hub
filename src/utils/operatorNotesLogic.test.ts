@@ -13,6 +13,8 @@ import {
   toggleNotePin,
   validateNoteInput,
   validateWorkspaceBackupPayload,
+  mergeWorkspaceBackupPayload,
+  previewWorkspaceBackupMerge,
 } from "./operatorNotesLogic";
 
 test("validateNoteInput rejects empty title+content and accepts valid notes", () => {
@@ -165,4 +167,234 @@ test("validateWorkspaceBackupPayload validates structure, unique CTR-XX, and nes
     }).valid,
     false
   );
+});
+
+test("mergeWorkspaceBackupPayload performs non-destructive Smart Upsert and reallocates colliding CTR-XX", () => {
+  const localState = {
+    accounts: [
+      {
+        id: "acc-local-1",
+        containerId: "CTR-01",
+        name: "Alya Lokal",
+        handle: "@muse.alya",
+        email: "alya@muse.local",
+        role: "Strategis",
+        portalUrl: "https://muse.ai/",
+        status: "active" as const,
+        systemPrompt: "Prompt lokal",
+        memoryContext: "Memori lokal utuh",
+        quickPrompts: [],
+        lastActiveAt: "10:00",
+        messages: [],
+      },
+    ],
+    bridges: [],
+    operatorNotes: [
+      {
+        id: "note-local-1",
+        title: "Catatan Pribadi Lokal",
+        content: "Jangan ditimpa",
+        category: "pribadi" as const,
+        tags: ["aman"],
+        pinned: true,
+        checklist: [],
+        createdAt: "09:00",
+        updatedAt: "09:00",
+      },
+    ],
+    sharedCortex: {
+      globalEngineeringDna: "DNA Lokal Dipertahankan",
+      projectCapsules: [
+        {
+          id: "cap-shared",
+          slug: "graph-core",
+          name: "Graph Core v1",
+          accentColor: "indigo" as const,
+          summary: "Ringkasan lama",
+          architecturePatterns: "Pola v1",
+          workflowRules: "Aturan v1",
+          lessonsLearned: "Pelajaran v1",
+          updatedAt: "2026-12-01T08:00:00Z",
+          sourceContainerIds: ["CTR-01"],
+        },
+        {
+          id: "cap-local-newer",
+          slug: "local-only-cap",
+          name: "Kapsul Lokal Terbaru",
+          accentColor: "emerald" as const,
+          summary: "Versi lokal lebih baru",
+          architecturePatterns: "Pola lokal",
+          workflowRules: "Aturan lokal",
+          lessonsLearned: "Pelajaran lokal",
+          updatedAt: "2026-12-05T12:00:00Z",
+          sourceContainerIds: ["CTR-01"],
+        },
+      ],
+      episodicBus: [
+        {
+          id: "ep-local-1",
+          containerId: "CTR-01",
+          accountName: "Alya Lokal",
+          decisionSummary: "Keputusan lokal awal",
+          timestamp: "09:30",
+        },
+      ],
+    },
+  };
+
+  const incomingPayload = {
+    accounts: [
+      // Existing handle -> skipped without overwriting local account
+      {
+        id: "acc-local-1",
+        containerId: "CTR-02",
+        name: "Alya Versi Lama",
+        handle: "@muse.alya",
+        role: "Strategis",
+        systemPrompt: "Jangan timpa",
+        memoryContext: "",
+        messages: [],
+      },
+      // Brand new account with colliding CTR-01 -> must reallocate to CTR-02
+      {
+        id: "acc-imported-new",
+        containerId: "CTR-01",
+        name: "Damar Keamanan",
+        handle: "@muse.damar",
+        role: "Security Engineer",
+        systemPrompt: "Audit kontainer",
+        memoryContext: "Konteks Damar",
+        messages: [],
+      },
+    ],
+    bridges: [],
+    operatorNotes: [
+      // Duplicate ID -> ignored
+      {
+        id: "note-local-1",
+        title: "Coba Timpa",
+        content: "Harus diabaikan",
+        category: "pribadi",
+        tags: [],
+        pinned: false,
+        checklist: [],
+        createdAt: "08:00",
+        updatedAt: "08:00",
+      },
+      // New Note -> appended
+      {
+        id: "note-imported-2",
+        title: "Ide Ekspansi Klien",
+        content: "Catatan tambahan dari berkas cadangan",
+        category: "ide",
+        tags: ["ekspansi"],
+        pinned: false,
+        checklist: [],
+        createdAt: "11:00",
+        updatedAt: "11:00",
+      },
+    ],
+    sharedCortex: {
+      globalEngineeringDna: "DNA Cadangan",
+      projectCapsules: [
+        // Newer updatedAt -> updates cap-shared
+        {
+          id: "cap-shared",
+          slug: "graph-core",
+          name: "Graph Core v2",
+          accentColor: "cyan",
+          summary: "Ringkasan diperbarui",
+          architecturePatterns: "Pola v2 deterministik",
+          workflowRules: "Aturan v2",
+          lessonsLearned: "Pelajaran v2",
+          updatedAt: "2026-12-05T10:00:00Z",
+          sourceContainerIds: ["CTR-04"],
+        },
+        // Older updatedAt -> keeps local cap-local-newer
+        {
+          id: "cap-local-newer",
+          slug: "local-only-cap",
+          name: "Kapsul Versi Lama",
+          accentColor: "amber",
+          summary: "Versi lama jangan dipakai",
+          architecturePatterns: "Lama",
+          workflowRules: "Lama",
+          lessonsLearned: "Lama",
+          updatedAt: "2026-11-01T08:00:00Z",
+          sourceContainerIds: ["CTR-02"],
+        },
+        // Brand new capsule -> added
+        {
+          id: "cap-brand-new",
+          slug: "pipeline-automation",
+          name: "Pipeline Automation",
+          accentColor: "violet",
+          summary: "Kapsul baru dari impor",
+          architecturePatterns: "Queue worker",
+          workflowRules: "Idempotent retry",
+          lessonsLearned: "Hindari antrean tanpa batas",
+          updatedAt: "2026-12-05T11:00:00Z",
+          sourceContainerIds: ["CTR-03"],
+        },
+      ],
+      episodicBus: [
+        {
+          id: "ep-local-1",
+          containerId: "CTR-01",
+          accountName: "Alya Lokal",
+          decisionSummary: "Duplikat harus di-dedup",
+          timestamp: "09:30",
+        },
+        {
+          id: "ep-imported-2",
+          containerId: "CTR-04",
+          accountName: "Damar",
+          decisionSummary: "Checkpoint keamanan kontainer disetujui",
+          timestamp: "11:05",
+        },
+      ],
+    },
+  };
+
+  const preview = previewWorkspaceBackupMerge(localState, incomingPayload);
+  assert.equal(preview.valid, true);
+  assert.equal(preview.summary?.addedAccounts, 1);
+  assert.equal(preview.summary?.skippedExistingAccounts, 1);
+  assert.equal(preview.summary?.reallocatedContainers.length, 1);
+  assert.equal(preview.summary?.reallocatedContainers[0].toContainerId, "CTR-02");
+  assert.equal(preview.summary?.addedCapsules, 1);
+  assert.equal(preview.summary?.updatedCapsules, 1);
+  assert.equal(preview.summary?.keptNewerLocalCapsules, 1);
+  assert.equal(preview.summary?.addedNotes, 1);
+  assert.equal(preview.summary?.addedEpisodicEntries, 1);
+
+  const result = mergeWorkspaceBackupPayload(localState, incomingPayload);
+  assert.equal(result.valid, true);
+  const merged = result.merged!;
+
+  // Local account untouched, new account allocated CTR-02
+  assert.equal(merged.accounts.length, 2);
+  assert.equal(merged.accounts[0].name, "Alya Lokal");
+  assert.equal(merged.accounts[0].memoryContext, "Memori lokal utuh");
+  assert.equal(merged.accounts[1].name, "Damar Keamanan");
+  assert.equal(merged.accounts[1].containerId, "CTR-02");
+
+  // Local note untouched, imported note appended
+  assert.equal(merged.operatorNotes.length, 2);
+  assert.equal(merged.operatorNotes[0].content, "Jangan ditimpa");
+  assert.equal(merged.operatorNotes[1].title, "Ide Ekspansi Klien");
+
+  // Capsules smart-upserted by updatedAt
+  assert.equal(merged.sharedCortex.projectCapsules.length, 3);
+  const updatedShared = merged.sharedCortex.projectCapsules.find(
+    (c) => c.id === "cap-shared"
+  )!;
+  assert.equal(updatedShared.name, "Graph Core v2");
+  assert.ok(updatedShared.sourceContainerIds.includes("CTR-01"));
+  assert.ok(updatedShared.sourceContainerIds.includes("CTR-04"));
+
+  const keptLocal = merged.sharedCortex.projectCapsules.find(
+    (c) => c.id === "cap-local-newer"
+  )!;
+  assert.equal(keptLocal.name, "Kapsul Lokal Terbaru");
 });

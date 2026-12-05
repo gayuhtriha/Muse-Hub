@@ -24,6 +24,7 @@ import {
 import type { SharedCortexState } from "../utils/sharedCortexLogic";
 import {
   buildMuseWebBootstrapMarkdown,
+  copyTextSafely,
   getAccentThemeClasses,
 } from "../utils/sharedCortexLogic";
 import { AccountAvatar } from "./AccountAvatar";
@@ -74,11 +75,12 @@ export function AccountManagerView({
   ];
 
   const handleCopyBootstrap = async (acc: MuseAccount) => {
-    if (!navigator.clipboard) return;
     const packet = buildMuseWebBootstrapMarkdown(acc, sharedCortex);
-    await navigator.clipboard.writeText(packet);
-    setCopiedId(acc.id);
-    setTimeout(() => setCopiedId(null), 2500);
+    const copied = await copyTextSafely(packet);
+    if (copied) {
+      setCopiedId(acc.id);
+      setTimeout(() => setCopiedId(null), 2500);
+    }
   };
 
   return (

@@ -1,17 +1,25 @@
 import "dotenv/config";
 import express from "express";
 import type { NextFunction, Request, Response } from "express";
+import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import {
   ALLOWED_GATEWAY_ORIGINS,
+  buildContainerStoragePrefix,
   isValidContainerId,
   resolveSafeGatewayTarget,
 } from "./src/utils/museBrowserLogic.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+const DATA_DIR = path.resolve(__dirname, ".data");
+const COOKIE_STORE_FILE = path.resolve(DATA_DIR, "container-cookies.json");
+if (!COOKIE_STORE_FILE.startsWith(DATA_DIR + path.sep)) {
+  throw new Error("Konfigurasi direktori penyimpanan cookie tidak valid.");
+}
 
 interface AccountPayload {
   id: string;
@@ -28,20 +36,143 @@ interface HistoryTurn {
   content: string;
 }
 
-// Bounded in-memory isolated cookie jar per account container (CTR-01, CTR-02, ...)
+// Bounded isolated cookie jar per account container (CTR-01, CTR-02, ...) persisted to .data/container-cookies.json
 const MAX_CONTAINERS = 50;
 const MAX_COOKIES_PER_CONTAINER = 50;
 const MAX_COOKIE_VALUE_LEN = 4096;
+const COOKIE_PERSIST_DEBOUNCE_MS = 500;
 const containerCookieStore = new Map<string, Map<string, string>>();
+
+let cookiePersistTimer: ReturnType<typeof setTimeout> | null = null;
+
+function serializeCookieStoreSnapshot(): string {
+  const containers: Record<string, Record<string, string>> = {};
+  let containerCount = 0;
+  for (const [cid, jar] of containerCookieStore.entries()) {
+    if (!isValidContainerId(cid)) continue;
+    if (containerCount >= MAX_CONTAINERS) break;
+    if (jar.size === 0) continue;
+    const obj: Record<string, string> = {};
+    let cookieCount = 0;
+    for (const [name, val] of jar.entries()) {
+      if (cookieCount >= MAX_COOKIES_PER_CONTAINER) break;
+      if (!name || val.length > MAX_COOKIE_VALUE_LEN) continue;
+      obj[name] = val;
+      cookieCount += 1;
+    }
+    if (cookieCount > 0) {
+      containers[cid] = obj;
+      containerCount += 1;
+    }
+  }
+  return JSON.stringify(
+    {
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      containers,
+    },
+    null,
+    2
+  );
+}
+
+async function persistContainerCookiesNow(): Promise<void> {
+  if (cookiePersistTimer) {
+    clearTimeout(cookiePersistTimer);
+    cookiePersistTimer = null;
+  }
+  try {
+    await fs.promises.mkdir(DATA_DIR, { recursive: true, mode: 0o700 });
+    const tmpFile = `${COOKIE_STORE_FILE}.tmp`;
+    const payload = serializeCookieStoreSnapshot();
+    await fs.promises.writeFile(tmpFile, payload, {
+      encoding: "utf-8",
+      mode: 0o600,
+    });
+    await fs.promises.chmod(tmpFile, 0o600).catch(() => {
+      // Ignore chmod errors on non-POSIX filesystems
+    });
+    await fs.promises.rename(tmpFile, COOKIE_STORE_FILE);
+  } catch {
+    // Non-fatal if container filesystem is read-only
+  }
+}
+
+function schedulePersistContainerCookies(): void {
+  if (cookiePersistTimer) {
+    clearTimeout(cookiePersistTimer);
+  }
+  cookiePersistTimer = setTimeout(() => {
+    cookiePersistTimer = null;
+    void persistContainerCookiesNow();
+  }, COOKIE_PERSIST_DEBOUNCE_MS);
+}
+
+function loadPersistedContainerCookiesSync(): void {
+  try {
+    if (!fs.existsSync(COOKIE_STORE_FILE)) return;
+    const raw = fs.readFileSync(COOKIE_STORE_FILE, "utf-8");
+    if (!raw.trim()) return;
+    const parsed = JSON.parse(raw) as {
+      containers?: Record<string, unknown>;
+    };
+    const source =
+      parsed && typeof parsed.containers === "object" && parsed.containers
+        ? parsed.containers
+        : {};
+
+    let loadedContainers = 0;
+    for (const [cid, rawJar] of Object.entries(source)) {
+      if (loadedContainers >= MAX_CONTAINERS) break;
+      if (!isValidContainerId(cid)) continue;
+      if (!rawJar || typeof rawJar !== "object") continue;
+
+      const jar = new Map<string, string>();
+      for (const [k, v] of Object.entries(rawJar as Record<string, unknown>)) {
+        if (jar.size >= MAX_COOKIES_PER_CONTAINER) break;
+        if (
+          typeof k !== "string" ||
+          !k.trim() ||
+          k.length > 256 ||
+          /[;\r\n=]/.test(k)
+        ) {
+          continue;
+        }
+        if (
+          typeof v !== "string" ||
+          !v ||
+          v.length > MAX_COOKIE_VALUE_LEN ||
+          /[\r\n]/.test(v)
+        ) {
+          continue;
+        }
+        jar.set(k.trim(), v);
+      }
+
+      if (jar.size > 0) {
+        containerCookieStore.set(cid, jar);
+        loadedContainers += 1;
+      }
+    }
+  } catch {
+    // Ignore corrupted or unreadable cookie cache and start clean
+  }
+}
 
 function storeUpstreamCookies(containerId: string, setCookieHeaders: string[]): void {
   if (!setCookieHeaders || setCookieHeaders.length === 0) return;
+  if (!isValidContainerId(containerId)) return;
 
   let jar = containerCookieStore.get(containerId);
+  let mutated = false;
+
   if (!jar) {
     if (containerCookieStore.size >= MAX_CONTAINERS) {
       const oldestKey = containerCookieStore.keys().next().value;
-      if (oldestKey) containerCookieStore.delete(oldestKey);
+      if (oldestKey) {
+        containerCookieStore.delete(oldestKey);
+        mutated = true;
+      }
     }
     jar = new Map<string, string>();
     containerCookieStore.set(containerId, jar);
@@ -55,11 +186,21 @@ function storeUpstreamCookies(containerId: string, setCookieHeaders: string[]): 
 
     const cookieName = firstPair.slice(0, eqIdx).trim();
     const cookieVal = firstPair.slice(eqIdx + 1).trim();
-    if (!cookieName || cookieVal.length > MAX_COOKIE_VALUE_LEN) continue;
+    if (
+      !cookieName ||
+      cookieName.length > 256 ||
+      /[;\r\n=]/.test(cookieName) ||
+      cookieVal.length > MAX_COOKIE_VALUE_LEN ||
+      /[\r\n]/.test(cookieVal)
+    ) {
+      continue;
+    }
 
     const lowerAttrs = rawHeader.toLowerCase();
     if (cookieVal === "" || lowerAttrs.includes("max-age=0")) {
-      jar.delete(cookieName);
+      if (jar.delete(cookieName)) {
+        mutated = true;
+      }
       continue;
     }
 
@@ -67,7 +208,18 @@ function storeUpstreamCookies(containerId: string, setCookieHeaders: string[]): 
       const oldestCookie = jar.keys().next().value;
       if (oldestCookie) jar.delete(oldestCookie);
     }
-    jar.set(cookieName, cookieVal);
+    if (jar.get(cookieName) !== cookieVal) {
+      jar.set(cookieName, cookieVal);
+      mutated = true;
+    }
+  }
+
+  if (jar.size === 0) {
+    containerCookieStore.delete(containerId);
+  }
+
+  if (mutated) {
+    schedulePersistContainerCookies();
   }
 }
 
@@ -239,8 +391,10 @@ function buildContainerHeadShim(
   initialPathAndSearch: string
 ): string {
   const upstreamOrigin = ALLOWED_GATEWAY_ORIGINS[site];
+  const storagePrefix = buildContainerStoragePrefix(containerId);
   const configJson = JSON.stringify({
     containerId,
+    storagePrefix,
     site,
     upstreamOrigin,
     gatewayPrefix: `/muse-web/${containerId}`,
@@ -249,6 +403,103 @@ function buildContainerHeadShim(
 
   return `<script>(function(){
   var CFG = ${configJson};
+  function installStorageSandbox(storagePropName) {
+    try {
+      var rawStorage = window[storagePropName];
+      if (!rawStorage) return;
+      var PREFIX = CFG.storagePrefix;
+      function scopedKeys() {
+        var keys = [];
+        for (var i = 0; i < rawStorage.length; i++) {
+          var k = rawStorage.key(i);
+          if (typeof k === "string" && k.indexOf(PREFIX) === 0) {
+            keys.push(k.slice(PREFIX.length));
+          }
+        }
+        return keys;
+      }
+      var api = {
+        getItem: function(key) {
+          return rawStorage.getItem(PREFIX + String(key));
+        },
+        setItem: function(key, value) {
+          rawStorage.setItem(PREFIX + String(key), String(value));
+        },
+        removeItem: function(key) {
+          rawStorage.removeItem(PREFIX + String(key));
+        },
+        clear: function() {
+          var toRemove = [];
+          for (var i = 0; i < rawStorage.length; i++) {
+            var k = rawStorage.key(i);
+            if (typeof k === "string" && k.indexOf(PREFIX) === 0) {
+              toRemove.push(k);
+            }
+          }
+          for (var j = 0; j < toRemove.length; j++) {
+            rawStorage.removeItem(toRemove[j]);
+          }
+        },
+        key: function(index) {
+          var keys = scopedKeys();
+          var n = Number(index) || 0;
+          return n >= 0 && n < keys.length ? keys[n] : null;
+        }
+      };
+      var sandbox = typeof Proxy === "function" ? new Proxy(api, {
+        get: function(target, prop) {
+          if (prop === "length") return scopedKeys().length;
+          if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(target, prop)) {
+            return target[prop];
+          }
+          if (typeof prop === "symbol") return undefined;
+          var val = rawStorage.getItem(PREFIX + String(prop));
+          return val === null ? undefined : val;
+        },
+        set: function(target, prop, value) {
+          if (typeof prop === "symbol" || Object.prototype.hasOwnProperty.call(target, prop) || prop === "length") {
+            return false;
+          }
+          rawStorage.setItem(PREFIX + String(prop), String(value));
+          return true;
+        },
+        deleteProperty: function(target, prop) {
+          if (typeof prop === "symbol" || Object.prototype.hasOwnProperty.call(target, prop)) {
+            return false;
+          }
+          rawStorage.removeItem(PREFIX + String(prop));
+          return true;
+        },
+        has: function(target, prop) {
+          if (prop === "length" || Object.prototype.hasOwnProperty.call(target, prop)) return true;
+          if (typeof prop === "symbol") return false;
+          return rawStorage.getItem(PREFIX + String(prop)) !== null;
+        },
+        ownKeys: function() {
+          return scopedKeys();
+        },
+        getOwnPropertyDescriptor: function(_target, prop) {
+          if (typeof prop === "string" && rawStorage.getItem(PREFIX + prop) !== null) {
+            return {
+              value: rawStorage.getItem(PREFIX + prop),
+              writable: true,
+              enumerable: true,
+              configurable: true
+            };
+          }
+          return undefined;
+        }
+      }) : api;
+      Object.defineProperty(window, storagePropName, {
+        configurable: false,
+        enumerable: true,
+        get: function() { return sandbox; }
+      });
+    } catch (e) {}
+  }
+  installStorageSandbox("localStorage");
+  installStorageSandbox("sessionStorage");
+
   var STATIC_PREFIXES = ["/_next/", "/images/", "/videos/", "/fonts/", "/i18n/", "/favicon.ico", "/muse-web/"];
   function isPassthroughStatic(p) {
     for (var i = 0; i < STATIC_PREFIXES.length; i++) {
@@ -527,7 +778,58 @@ async function proxyMuseStaticAsset(req: Request, res: Response, next: NextFunct
   }
 }
 
+const AI_RATE_WINDOW_MS = 60_000;
+const AI_RATE_MAX_REQUESTS = 20;
+const MAX_TRACKED_CLIENTS = 128;
+const aiRateWindowByClient = new Map<string, number[]>();
+
+function checkAiRateLimit(clientKey: string): {
+  allowed: boolean;
+  remaining: number;
+  retryAfterSec: number;
+} {
+  const now = Date.now();
+  const cutoff = now - AI_RATE_WINDOW_MS;
+
+  if (!aiRateWindowByClient.has(clientKey) && aiRateWindowByClient.size >= MAX_TRACKED_CLIENTS) {
+    const oldestClient = aiRateWindowByClient.keys().next().value;
+    if (oldestClient) aiRateWindowByClient.delete(oldestClient);
+  }
+
+  const history = (aiRateWindowByClient.get(clientKey) ?? []).filter(
+    (ts) => ts > cutoff
+  );
+
+  if (history.length >= AI_RATE_MAX_REQUESTS) {
+    aiRateWindowByClient.set(clientKey, history);
+    const retryAfterSec = Math.max(
+      1,
+      Math.ceil((history[0] + AI_RATE_WINDOW_MS - now) / 1000)
+    );
+    return {
+      allowed: false,
+      remaining: 0,
+      retryAfterSec,
+    };
+  }
+
+  history.push(now);
+  aiRateWindowByClient.set(clientKey, history);
+  return {
+    allowed: true,
+    remaining: Math.max(0, AI_RATE_MAX_REQUESTS - history.length),
+    retryAfterSec: 0,
+  };
+}
+
+function estimateTokenCount(...segments: string[]): number {
+  const totalChars = segments.reduce((sum, s) => sum + (s ? s.length : 0), 0);
+  return Math.max(1, Math.ceil(totalChars / 4));
+}
+
 async function startServer() {
+  loadPersistedContainerCookiesSync();
+
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
 
@@ -760,19 +1062,23 @@ async function startServer() {
     });
   });
 
-  app.post("/api/muse/clear-container-cookies", (req: Request, res: Response) => {
-    if (req.get("x-requested-with") !== "MuseHub") {
-      res.status(403).json({ error: "Header keamanan permintaan tidak valid." });
-      return;
+  app.post(
+    "/api/muse/clear-container-cookies",
+    async (req: Request, res: Response) => {
+      if (req.get("x-requested-with") !== "MuseHub") {
+        res.status(403).json({ error: "Header keamanan permintaan tidak valid." });
+        return;
+      }
+      const { containerId } = req.body as { containerId?: string };
+      if (!containerId || !isValidContainerId(containerId)) {
+        res.status(400).json({ error: "ID kontainer tidak valid." });
+        return;
+      }
+      containerCookieStore.delete(containerId);
+      await persistContainerCookiesNow();
+      res.json({ ok: true, containerId, cookieCount: 0 });
     }
-    const { containerId } = req.body as { containerId?: string };
-    if (!containerId || !isValidContainerId(containerId)) {
-      res.status(400).json({ error: "ID kontainer tidak valid." });
-      return;
-    }
-    containerCookieStore.delete(containerId);
-    res.json({ ok: true, containerId, cookieCount: 0 });
-  });
+  );
 
   const MAX_PROMPT_CHARS = 6000;
   const MAX_PERSONA_CHARS = 3000;
@@ -807,6 +1113,17 @@ async function startServer() {
         res.status(400).json({
           error: `Pesan prompt melebihi batas maksimal (${MAX_PROMPT_CHARS} karakter).`,
           code: "PAYLOAD_TOO_LARGE",
+        });
+        return;
+      }
+
+      const rateCheck = checkAiRateLimit(req.ip || "studio");
+      if (!rateCheck.allowed) {
+        res.setHeader("Retry-After", String(rateCheck.retryAfterSec));
+        res.status(429).json({
+          error: `Batas laju permintaan AI tercapai (maksimal ${AI_RATE_MAX_REQUESTS} panggilan per menit). Coba lagi dalam ${rateCheck.retryAfterSec} detik.`,
+          code: "RATE_LIMIT_EXCEEDED",
+          retryAfterSec: rateCheck.retryAfterSec,
         });
         return;
       }
@@ -866,7 +1183,17 @@ async function startServer() {
         return;
       }
 
-      res.json({ reply: replyText });
+      res.json({
+        reply: replyText,
+        usage: {
+          estimatedTokens: estimateTokenCount(
+            systemInstruction,
+            fullPrompt,
+            replyText
+          ),
+          remainingWindowQuota: rateCheck.remaining,
+        },
+      });
     } catch (err) {
       const mapped = mapApiError(err);
       res.status(mapped.status).json({ error: mapped.message, code: mapped.code });
@@ -914,6 +1241,17 @@ async function startServer() {
         res.status(400).json({
           error: `Instruksi jembatan melebihi batas maksimal (${MAX_PROMPT_CHARS} karakter).`,
           code: "PAYLOAD_TOO_LARGE",
+        });
+        return;
+      }
+
+      const rateCheck = checkAiRateLimit(req.ip || "studio");
+      if (!rateCheck.allowed) {
+        res.setHeader("Retry-After", String(rateCheck.retryAfterSec));
+        res.status(429).json({
+          error: `Batas laju estafet AI tercapai (maksimal ${AI_RATE_MAX_REQUESTS} panggilan per menit). Coba lagi dalam ${rateCheck.retryAfterSec} detik.`,
+          code: "RATE_LIMIT_EXCEEDED",
+          retryAfterSec: rateCheck.retryAfterSec,
         });
         return;
       }
@@ -1004,7 +1342,17 @@ async function startServer() {
         return;
       }
 
-      res.json({ reply: replyText });
+      res.json({
+        reply: replyText,
+        usage: {
+          estimatedTokens: estimateTokenCount(
+            systemInstruction,
+            contents,
+            replyText
+          ),
+          remainingWindowQuota: rateCheck.remaining,
+        },
+      });
     } catch (err) {
       const mapped = mapApiError(err);
       res.status(mapped.status).json({ error: mapped.message, code: mapped.code });
@@ -1022,9 +1370,10 @@ async function startServer() {
     }
 
     try {
-      const { transcript, contextHint } = req.body as {
+      const { transcript, contextHint, projectHint } = req.body as {
         transcript?: string;
         contextHint?: string;
+        projectHint?: string;
       };
 
       if (!transcript || typeof transcript !== "string" || !transcript.trim()) {
@@ -1043,8 +1392,24 @@ async function startServer() {
         return;
       }
 
-      const safeHint =
-        typeof contextHint === "string" ? contextHint.trim().slice(0, 1200) : "";
+      const rateCheck = checkAiRateLimit(req.ip || "studio");
+      if (!rateCheck.allowed) {
+        res.setHeader("Retry-After", String(rateCheck.retryAfterSec));
+        res.status(429).json({
+          error: `Batas laju ekstraksi AI tercapai (maksimal ${AI_RATE_MAX_REQUESTS} panggilan per menit). Coba lagi dalam ${rateCheck.retryAfterSec} detik.`,
+          code: "RATE_LIMIT_EXCEEDED",
+          retryAfterSec: rateCheck.retryAfterSec,
+        });
+        return;
+      }
+
+      const rawHint =
+        typeof contextHint === "string" && contextHint.trim()
+          ? contextHint
+          : typeof projectHint === "string"
+            ? projectHint
+            : "";
+      const safeHint = rawHint.trim().slice(0, 1200);
 
       const ai = createGenAiClient();
 
@@ -1147,7 +1512,18 @@ async function startServer() {
           .slice(0, 450),
       };
 
-      res.json({ pattern });
+      res.json({
+        pattern,
+        distilled: pattern,
+        usage: {
+          estimatedTokens: estimateTokenCount(
+            systemInstruction,
+            promptContents,
+            rawJson
+          ),
+          remainingWindowQuota: rateCheck.remaining,
+        },
+      });
     } catch (err) {
       const mapped = mapApiError(err);
       res.status(mapped.status).json({ error: mapped.message, code: mapped.code });

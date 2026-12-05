@@ -17,6 +17,7 @@ import type {
   NewNoteInput,
   NoteCategory,
   OperatorNote,
+  WorkspaceMergeSummary,
 } from "../utils/operatorNotesLogic";
 import {
   NOTE_CATEGORY_LABELS,
@@ -28,6 +29,17 @@ import {
   validateNoteInput,
 } from "../utils/operatorNotesLogic";
 import type { ProjectCapsule } from "../utils/sharedCortexLogic";
+import { copyTextSafely } from "../utils/sharedCortexLogic";
+
+export interface BackupImportPreviewResult {
+  valid: boolean;
+  error?: string;
+  summary?: WorkspaceMergeSummary;
+  totalIncomingAccounts?: number;
+  totalIncomingCapsules?: number;
+  totalIncomingNotes?: number;
+  totalIncomingBridges?: number;
+}
 
 interface OperatorNotesViewProps {
   notes: OperatorNote[];
@@ -50,7 +62,11 @@ interface OperatorNotesViewProps {
     noteContent: string
   ) => void;
   onExportWorkspaceJson: () => void;
-  onImportWorkspaceJson: (rawJsonText: string) => string | undefined;
+  onPreviewWorkspaceBackup: (rawJsonText: string) => BackupImportPreviewResult;
+  onApplyWorkspaceBackup: (
+    rawJsonText: string,
+    mode: "merge" | "replace"
+  ) => { ok: boolean; message: string };
 }
 
 function triggerTextDownload(
@@ -83,7 +99,8 @@ export function OperatorNotesView({
   onRemoveChecklistItem,
   onPromoteNoteToCapsule,
   onExportWorkspaceJson,
-  onImportWorkspaceJson,
+  onPreviewWorkspaceBackup,
+  onApplyWorkspaceBackup,
 }: OperatorNotesViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<"all" | NoteCategory>(
@@ -98,6 +115,18 @@ export function OperatorNotesView({
   );
   const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  const [importPreviewModal, setImportPreviewModal] = useState<{
+    fileName: string;
+    rawJsonText: string;
+    summary: WorkspaceMergeSummary;
+    totalIncomingAccounts: number;
+    totalIncomingCapsules: number;
+    totalIncomingNotes: number;
+    totalIncomingBridges: number;
+  } | null>(null);
+  const [selectedImportMode, setSelectedImportMode] = useState<
+    "merge" | "replace"
+  >("merge");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const visibleNotes = filterAndSortNotes(
@@ -125,9 +154,13 @@ export function OperatorNotesView({
   };
 
   const handleCopyMarkdown = async () => {
-    if (!activeNote || !navigator.clipboard) return;
-    await navigator.clipboard.writeText(formatSingleNoteMarkdown(activeNote));
-    showToast(`Catatan "${activeNote.title}" disalin dalam format Markdown.`);
+    if (!activeNote) return;
+    const copied = await copyTextSafely(formatSingleNoteMarkdown(activeNote));
+    showToast(
+      copied
+        ? `Catatan "${activeNote.title}" disalin dalam format Markdown.`
+        : `Papan klip dibatasi browser — silakan gunakan tombol Unduh .md.`
+    );
   };
 
   const handleDownloadSingleMd = () => {
@@ -180,18 +213,40 @@ export function OperatorNotesView({
 
     try {
       const rawText = await file.text();
-      const err = onImportWorkspaceJson(rawText);
-      if (err) {
-        setImportError(err);
-      } else {
-        setImportError(null);
-        showToast(
-          "Cadangan ruang kerja, Shared Cortex, & catatan berhasil dipulihkan."
-        );
+      const preview = onPreviewWorkspaceBackup(rawText);
+      if (!preview.valid || !preview.summary) {
+        setImportError(preview.error || "File cadangan JSON tidak valid.");
+        return;
       }
+      setImportError(null);
+      setSelectedImportMode("merge");
+      setImportPreviewModal({
+        fileName: file.name,
+        rawJsonText: rawText,
+        summary: preview.summary,
+        totalIncomingAccounts: preview.totalIncomingAccounts ?? 0,
+        totalIncomingCapsules: preview.totalIncomingCapsules ?? 0,
+        totalIncomingNotes: preview.totalIncomingNotes ?? 0,
+        totalIncomingBridges: preview.totalIncomingBridges ?? 0,
+      });
     } catch {
       setImportError("Gagal membaca file cadangan JSON.");
     }
+  };
+
+  const handleConfirmImportExecution = () => {
+    if (!importPreviewModal) return;
+    const outcome = onApplyWorkspaceBackup(
+      importPreviewModal.rawJsonText,
+      selectedImportMode
+    );
+    setImportPreviewModal(null);
+    if (!outcome.ok) {
+      setImportError(outcome.message);
+      return;
+    }
+    setImportError(null);
+    showToast(outcome.message);
   };
 
   const handleChecklistSubmit = (e: FormEvent) => {
@@ -756,6 +811,185 @@ export function OperatorNotesView({
             setCreateModalOpen(false);
           }}
         />
+      )}
+
+      {importPreviewModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="backup-import-preview-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 overflow-y-auto"
+        >
+          <div className="bg-zinc-900 border border-white/10 rounded-xl max-w-xl w-full p-6 space-y-5 my-8">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2
+                  id="backup-import-preview-title"
+                  className="text-base font-semibold text-zinc-100"
+                >
+                  Pratinjau Impor Cadangan JSON
+                </h2>
+                <p className="text-xs text-zinc-400 mt-1">
+                  Berkas dipilih:{" "}
+                  <span className="font-mono text-zinc-200">
+                    {importPreviewModal.fileName}
+                  </span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setImportPreviewModal(null)}
+                aria-label="Tutup dialog pratinjau impor"
+                className="p-1.5 text-zinc-400 hover:text-zinc-100 rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="border-t border-b border-white/10 py-3.5 space-y-2 text-xs">
+              <div className="font-semibold text-zinc-200">
+                Ringkasan Pratinjau Penggabungan (Smart Upsert)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-zinc-300">
+                <div className="flex items-center justify-between py-1 border-b border-white/5">
+                  <span className="text-zinc-400">Akun baru ditambahkan</span>
+                  <span className="font-mono tabular-nums text-zinc-100">
+                    +{importPreviewModal.summary.addedAccounts} (dilewati{" "}
+                    {importPreviewModal.summary.skippedExistingAccounts})
+                  </span>
+                </div>
+                <div className="flex items-center justify-between py-1 border-b border-white/5">
+                  <span className="text-zinc-400">Alokasi ulang CTR-XX</span>
+                  <span className="font-mono tabular-nums text-zinc-100">
+                    {importPreviewModal.summary.reallocatedContainers.length}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between py-1 border-b border-white/5">
+                  <span className="text-zinc-400">Kapsul proyek Cortex</span>
+                  <span className="font-mono tabular-nums text-zinc-100">
+                    +{importPreviewModal.summary.addedCapsules} baru ·{" "}
+                    {importPreviewModal.summary.updatedCapsules} diperbarui
+                  </span>
+                </div>
+                <div className="flex items-center justify-between py-1 border-b border-white/5">
+                  <span className="text-zinc-400">Catatan pribadi baru</span>
+                  <span className="font-mono tabular-nums text-zinc-100">
+                    +{importPreviewModal.summary.addedNotes}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between py-1 sm:col-span-2">
+                  <span className="text-zinc-400">
+                    Episodic Bus & Kanal Bridge baru
+                  </span>
+                  <span className="font-mono tabular-nums text-zinc-100">
+                    +{importPreviewModal.summary.addedEpisodicEntries} entri · +
+                    {importPreviewModal.summary.addedBridges} kanal
+                  </span>
+                </div>
+              </div>
+
+              {importPreviewModal.summary.reallocatedContainers.length > 0 && (
+                <div className="pt-1.5 text-[11px] font-mono text-amber-300">
+                  Penyesuaian kontainer otomatis:{" "}
+                  {importPreviewModal.summary.reallocatedContainers
+                    .map(
+                      (r) =>
+                        `${r.accountName} (${r.fromContainerId} → ${r.toContainerId})`
+                    )
+                    .join(", ")}
+                </div>
+              )}
+            </div>
+
+            <fieldset className="space-y-2.5">
+              <legend className="text-xs font-semibold text-zinc-200 mb-1.5">
+                Pilih Mode Pemulihan Ruang Kerja
+              </legend>
+
+              <label
+                className={`flex items-start gap-3 p-3 rounded-lg border cursor-pointer transition-colors ${
+                  selectedImportMode === "merge"
+                    ? "bg-indigo-500/15 border-indigo-400/40"
+                    : "bg-zinc-950/70 border-white/10 hover:bg-zinc-950"
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="workspace-import-mode"
+                  value="merge"
+                  checked={selectedImportMode === "merge"}
+                  onChange={() => setSelectedImportMode("merge")}
+                  className="mt-0.5 text-indigo-500 bg-zinc-950 border-white/20 focus:ring-indigo-500"
+                />
+                <div className="space-y-0.5">
+                  <div className="text-xs font-semibold text-zinc-100">
+                    Gabungkan Aman (Non-Destructive Merge — Direkomendasikan)
+                  </div>
+                  <p className="text-xs text-zinc-400 leading-relaxed">
+                    Mempertahankan seluruh akun, catatan, dan kapsul lokal Anda;
+                    memperbarui kapsul yang lebih baru berdasarkan waktu serta
+                    mengalokasikan ulang kontainer CTR-XX yang bentrok.
+                  </p>
+                </div>
+              </label>
+
+              <label
+                className={`flex items-start gap-3 p-3 rounded-lg border cursor-pointer transition-colors ${
+                  selectedImportMode === "replace"
+                    ? "bg-rose-500/15 border-rose-400/40"
+                    : "bg-zinc-950/70 border-white/10 hover:bg-zinc-950"
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="workspace-import-mode"
+                  value="replace"
+                  checked={selectedImportMode === "replace"}
+                  onChange={() => setSelectedImportMode("replace")}
+                  className="mt-0.5 text-rose-500 bg-zinc-950 border-white/20 focus:ring-rose-500"
+                />
+                <div className="space-y-0.5">
+                  <div className="text-xs font-semibold text-zinc-100">
+                    Timpa Seluruh Ruang Kerja (Full Replace)
+                  </div>
+                  <p className="text-xs text-zinc-400 leading-relaxed">
+                    Mengganti seluruh daftar akun, jembatan diskusi, Shared
+                    Cortex, dan catatan saat ini dengan isi berkas cadangan
+                    (<span className="font-mono tabular-nums">{importPreviewModal.totalIncomingAccounts}</span>{" "}
+                    akun,{" "}
+                    <span className="font-mono tabular-nums">{importPreviewModal.totalIncomingCapsules}</span>{" "}
+                    kapsul,{" "}
+                    <span className="font-mono tabular-nums">{importPreviewModal.totalIncomingNotes}</span>{" "}
+                    catatan).
+                  </p>
+                </div>
+              </label>
+            </fieldset>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => setImportPreviewModal(null)}
+                className="px-4 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmImportExecution}
+                className={`px-4 py-2 text-xs font-medium text-white rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                  selectedImportMode === "merge"
+                    ? "bg-indigo-600 hover:bg-indigo-500"
+                    : "bg-rose-600 hover:bg-rose-500"
+                }`}
+              >
+                {selectedImportMode === "merge"
+                  ? "Jalankan Gabungkan Aman"
+                  : "Timpa Seluruh Ruang Kerja"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

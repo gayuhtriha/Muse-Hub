@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Copy,
   Cpu,
+  Download,
   Layers,
   Plus,
   Trash2,
@@ -21,8 +22,10 @@ import {
   MAX_EPISODIC_ENTRIES,
   MAX_GLOBAL_DNA_CHARS,
   MAX_PROJECT_CAPSULE_CHARS,
+  buildDeterministicHandoffBundle,
   buildMuseWebBootstrapMarkdown,
   clampCapsuleFields,
+  copyTextSafely,
   getAccentThemeClasses,
   getCapsuleContentLength,
   normalizeCapsuleSlug,
@@ -115,11 +118,50 @@ export function SharedCortexView({
   };
 
   const handleCopyPreviewBootstrap = async () => {
-    if (!previewAccount || !navigator.clipboard) return;
+    if (!previewAccount) return;
     const md = buildMuseWebBootstrapMarkdown(previewAccount, sharedCortex);
-    await navigator.clipboard.writeText(md);
+    const copied = await copyTextSafely(md);
     notify(
-      `Context Handshake Packet untuk ${previewAccount.name} (${previewAccount.containerId}) disalin.`
+      copied
+        ? `Context Handshake Packet untuk ${previewAccount.name} (${previewAccount.containerId}) disalin.`
+        : `Papan klip dibatasi browser — silakan unduh bundel berkas untuk ${previewAccount.containerId}.`
+    );
+  };
+
+  const handleCopyAgentsStateBundle = async () => {
+    if (!previewAccount) return;
+    const bundle = buildDeterministicHandoffBundle(previewAccount, sharedCortex);
+    const copied = await copyTextSafely(bundle.combinedClipboardText);
+    notify(
+      copied
+        ? `Paket AGENTS.md + PROJECT_STATE.json (${previewAccount.containerId}) berhasil disalin.`
+        : `Papan klip dibatasi browser — gunakan tombol Unduh AGENTS.md + STATE.json.`
+    );
+  };
+
+  const handleDownloadAgentsStateBundle = () => {
+    if (!previewAccount) return;
+    const bundle = buildDeterministicHandoffBundle(previewAccount, sharedCortex);
+    const cid = previewAccount.containerId.toLowerCase();
+    const trigger = (filename: string, content: string, mime: string) => {
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    };
+    trigger(`AGENTS-${cid}.md`, bundle.agentsMd, "text/markdown;charset=utf-8");
+    trigger(
+      `PROJECT_STATE-${cid}.json`,
+      bundle.projectStateJson,
+      "application/json;charset=utf-8"
+    );
+    notify(
+      `Paket AGENTS-${cid}.md & PROJECT_STATE-${cid}.json berhasil diunduh.`
     );
   };
 
@@ -287,14 +329,34 @@ export function SharedCortexView({
           </div>
 
           {previewAccount && (
-            <button
-              type="button"
-              onClick={() => void handleCopyPreviewBootstrap()}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-zinc-100 bg-zinc-800 hover:bg-zinc-700 border border-white/10 rounded-lg transition-colors whitespace-nowrap"
-            >
-              <Copy className="w-3.5 h-3.5" />
-              Salin Paket Bootstrap Konteks ({previewAccount.containerId})
-            </button>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyPreviewBootstrap()}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-zinc-100 bg-zinc-800 hover:bg-zinc-700 border border-white/10 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                Salin Paket Bootstrap Konteks ({previewAccount.containerId})
+              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyAgentsStateBundle()}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-cyan-200 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/30 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  Salin AGENTS.md + STATE.json
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadAgentsStateBundle}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-white/10 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Unduh AGENTS.md + STATE.json
+                </button>
+              </div>
+            </div>
           )}
         </section>
       </div>

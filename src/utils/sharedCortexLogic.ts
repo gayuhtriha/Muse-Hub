@@ -634,6 +634,168 @@ export function buildMuseWebBootstrapMarkdown(
   return lines.join("\n");
 }
 
+export interface DeterministicProjectState {
+  schemaVersion: "5.1";
+  generatedAt: string;
+  originContainer: {
+    containerId: string;
+    accountId: string;
+    accountName: string;
+    handle: string;
+    role: string;
+  };
+  inheritGlobalDna: boolean;
+  activeCapsules: Array<{
+    id: string;
+    slug: string;
+    name: string;
+    summary: string;
+    updatedAt: string;
+    sourceContainerIds: string[];
+  }>;
+  episodicCheckpoints: Array<{
+    id: string;
+    containerId: string;
+    accountName: string;
+    projectId?: string;
+    decisionSummary: string;
+    timestamp: string;
+  }>;
+  activeObjective: string;
+}
+
+export interface DeterministicHandoffBundle {
+  agentsMd: string;
+  projectStateJson: string;
+  projectState: DeterministicProjectState;
+  combinedClipboardText: string;
+}
+
+/**
+ * Generates a deterministic AGENTS.md working constitution + valid PROJECT_STATE.json
+ * bundle so any external Muse AI session or engineering workspace can inherit exact
+ * architecture rules, workflow invariants, and episodic checkpoints.
+ */
+export function buildDeterministicHandoffBundle(
+  account: CortexAccountShape,
+  cortexState: SharedCortexState,
+  activeObjective?: string,
+  generatedAt = new Date().toISOString()
+): DeterministicHandoffBundle {
+  const inheritDna = account.inheritGlobalDna !== false;
+  const subscribedIds = account.subscribedCapsuleIds ?? [];
+  const subscribedCapsules = cortexState.projectCapsules.filter((c) =>
+    subscribedIds.includes(c.id)
+  );
+  const resolvedObjective =
+    activeObjective?.trim() ||
+    "Lanjutkan eksekusi modul sesuai standar AGENTS.md dan perbarui checkpoint pada PROJECT_STATE.json.";
+
+  const mdLines: string[] = [
+    "# AGENTS.md — Konstitusi Kerja Agen Deterministik",
+    "",
+    "## 1. Peran & Identitas Kontainer",
+    `- **Kontainer Aktif**: \`${account.containerId}\``,
+    `- **Nama & Handle Agen**: ${account.name} (\`${account.handle}\`)`,
+    `- **Peran Spesialisasi**: ${account.role}`,
+  ];
+
+  if (account.systemPrompt.trim()) {
+    mdLines.push(`- **Mandat Persona**: ${account.systemPrompt.trim()}`);
+  }
+
+  if (inheritDna && cortexState.globalEngineeringDna.trim()) {
+    mdLines.push(
+      "",
+      "## 2. Global Engineering DNA",
+      cortexState.globalEngineeringDna.trim().slice(0, MAX_GLOBAL_DNA_CHARS)
+    );
+  }
+
+  mdLines.push("", "## 3. Standar Arsitektur & Aturan Alur Kerja (Kapsul Aktif)");
+  if (subscribedCapsules.length === 0) {
+    mdLines.push(
+      "- Belum ada kapsul pola proyek yang dilanggankan pada kontainer ini."
+    );
+  } else {
+    for (const cap of subscribedCapsules) {
+      mdLines.push(`### ${cap.name} (\`${cap.slug}\`)`);
+      if (cap.summary) {
+        mdLines.push(`- **Ringkasan**: ${cap.summary}`);
+      }
+      if (cap.architecturePatterns) {
+        mdLines.push(`- **Standar Arsitektur**:\n${cap.architecturePatterns}`);
+      }
+      if (cap.workflowRules) {
+        mdLines.push(`- **Aturan Alur Kerja**:\n${cap.workflowRules}`);
+      }
+      if (cap.lessonsLearned) {
+        mdLines.push(`- **Pencegahan Regresi**:\n${cap.lessonsLearned}`);
+      }
+      mdLines.push("");
+    }
+  }
+
+  mdLines.push(
+    "## 4. Protokol Pelaporan Status Deterministik",
+    "- Setiap selesai menyelesaikan satu tonggak kerja, ringkas keputusan arsitektur maksimal 180 karakter untuk dicatat ke **Episodic Bus**.",
+    "- Pastikan seluruh perubahan logika murni dapat diuji secara terisolasi sebelum memperbarui antarmuka.",
+    `- **Sasaran Aktif Saat Ini**: ${resolvedObjective}`
+  );
+
+  const agentsMd = mdLines.join("\n");
+
+  const projectState: DeterministicProjectState = {
+    schemaVersion: "5.1",
+    generatedAt,
+    originContainer: {
+      containerId: account.containerId,
+      accountId: account.id,
+      accountName: account.name,
+      handle: account.handle,
+      role: account.role,
+    },
+    inheritGlobalDna: inheritDna,
+    activeCapsules: subscribedCapsules.map((cap) => ({
+      id: cap.id,
+      slug: cap.slug,
+      name: cap.name,
+      summary: cap.summary,
+      updatedAt: cap.updatedAt,
+      sourceContainerIds: [...cap.sourceContainerIds],
+    })),
+    episodicCheckpoints: cortexState.episodicBus.slice(0, 10).map((ep) => ({
+      id: ep.id,
+      containerId: ep.containerId,
+      accountName: ep.accountName,
+      ...(ep.projectId ? { projectId: ep.projectId } : {}),
+      decisionSummary: ep.decisionSummary,
+      timestamp: ep.timestamp,
+    })),
+    activeObjective: resolvedObjective,
+  };
+
+  const projectStateJson = JSON.stringify(projectState, null, 2);
+
+  const combinedClipboardText = [
+    agentsMd,
+    "",
+    "---",
+    "",
+    "## PROJECT_STATE.json",
+    "```json",
+    projectStateJson,
+    "```",
+  ].join("\n");
+
+  return {
+    agentsMd,
+    projectStateJson,
+    projectState,
+    combinedClipboardText,
+  };
+}
+
 export function isValidSharedCortexState(
   raw: unknown
 ): raw is SharedCortexState {
@@ -691,3 +853,39 @@ export function isValidSharedCortexState(
 
   return true;
 }
+
+export async function copyTextSafely(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand('copy') fallback for cross-origin preview iframes
+    }
+  }
+
+  if (typeof document !== "undefined" && document.body) {
+    try {
+      const textarea = document.createElement("textarea");
+      textarea.value = text;
+      textarea.setAttribute("readonly", "");
+      textarea.setAttribute("aria-hidden", "true");
+      textarea.className =
+        "sr-only fixed top-0 left-0 opacity-0 pointer-events-none";
+      document.body.appendChild(textarea);
+      textarea.focus({ preventScroll: true });
+      textarea.select();
+      const copied =
+        typeof document.execCommand === "function"
+          ? document.execCommand("copy")
+          : false;
+      document.body.removeChild(textarea);
+      return copied;
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
+}
+

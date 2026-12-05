@@ -13,6 +13,7 @@ import {
   RotateCcw,
   Send,
   SlidersHorizontal,
+  Square,
 } from "lucide-react";
 import type {
   BridgeChannel,
@@ -33,9 +34,11 @@ interface MultiSessionWorkspaceProps {
   paneAccountIds: string[];
   loadingByAccount: Record<string, boolean>;
   errorByAccount: Record<string, string | null>;
+  telemetry: { apiCallCount: number; estimatedTokens: number };
   onChangeLayoutMode: (mode: WorkspaceLayoutMode) => void;
   onChangePaneAccount: (paneIndex: number, accountId: string) => void;
   onSendPrompt: (accountId: string, promptText: string) => Promise<void>;
+  onAbortAccountRequest: (accountId: string) => void;
   onForwardMessage: (
     fromAccountId: string,
     toAccountId: string,
@@ -71,9 +74,11 @@ export function MultiSessionWorkspace({
   paneAccountIds,
   loadingByAccount,
   errorByAccount,
+  telemetry,
   onChangeLayoutMode,
   onChangePaneAccount,
   onSendPrompt,
+  onAbortAccountRequest,
   onForwardMessage,
   onUpdateAccountMemory,
   onToggleAccountGlobalDna,
@@ -201,14 +206,22 @@ export function MultiSessionWorkspace({
     <div className="space-y-4">
       {/* Workspace Mode & Multi-Browser Elimination Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-zinc-900/75 border border-white/10 rounded-xl px-4 py-3">
-        <div className="min-w-0">
+        <div className="min-w-0 space-y-1">
           <h2 className="text-sm font-semibold text-zinc-100">
             Ruang Kerja Kontainer Terisolasi & Memori Cortex
           </h2>
-          <p className="text-xs text-zinc-400 mt-0.5">
+          <p className="text-xs text-zinc-400">
             Setiap panel menjaga sesi terpisah sambil mewarisi Global Engineering
             DNA, Kapsul Proyek terpilih, dan Episodic Bus secara deterministik.
           </p>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs font-mono tabular-nums text-zinc-400">
+            <span>Panggilan API Sesi: {telemetry.apiCallCount}</span>
+            <span aria-hidden="true">·</span>
+            <span>
+              Estimasi Pemakaian Token Sesi:{" "}
+              {telemetry.estimatedTokens.toLocaleString("id-ID")}
+            </span>
+          </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -572,12 +585,22 @@ export function MultiSessionWorkspace({
                       <div
                         role="status"
                         aria-live="polite"
-                        className="flex flex-col items-start space-y-1.5"
+                        className="flex flex-col items-start space-y-2"
                       >
-                        <span className="text-xs text-zinc-400">
-                          {account.name} sedang memproses di{" "}
-                          {account.containerId}...
-                        </span>
+                        <div className="flex items-center gap-3">
+                          <span className="text-xs text-zinc-400">
+                            {account.name} sedang memproses di{" "}
+                            {account.containerId}...
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onAbortAccountRequest(account.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-rose-200 bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/30 rounded-md transition-colors whitespace-nowrap shrink-0"
+                          >
+                            <Square className="w-3 h-3" />
+                            Hentikan
+                          </button>
+                        </div>
                         <div className="w-3/4 h-14 bg-zinc-800/70 rounded-xl animate-pulse" />
                       </div>
                     )}
@@ -913,7 +936,7 @@ function AccountInlineConfigPane({
             Namespace Storage Kontainer
           </span>
           <span className="font-mono tabular-nums text-zinc-200 mt-0.5 block">
-            musehub::isolated::{account.containerId.toLowerCase()}
+            __musehub_{account.containerId}__:
           </span>
         </div>
       </div>

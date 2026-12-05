@@ -9,8 +9,11 @@ import {
   Copy,
   Cpu,
   Download,
+  FileJson,
   Home,
   Lock,
+  Moon,
+  Play,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -19,10 +22,17 @@ import {
 } from "lucide-react";
 import type { BridgeChannel, MuseAccount } from "../utils/museWorkspaceLogic";
 import type { BrowserTabState } from "../utils/museBrowserLogic";
-import { buildIframeSrcForTab } from "../utils/museBrowserLogic";
+import {
+  MAX_ACTIVE_IFRAMES_CAP,
+  MIN_ACTIVE_IFRAMES,
+  buildIframeSrcForTab,
+  isTabHibernated,
+} from "../utils/museBrowserLogic";
 import type { SharedCortexState } from "../utils/sharedCortexLogic";
 import {
+  buildDeterministicHandoffBundle,
   buildMuseWebBootstrapMarkdown,
+  copyTextSafely,
   getAccentThemeClasses,
 } from "../utils/sharedCortexLogic";
 import { AccountAvatar } from "./AccountAvatar";
@@ -33,11 +43,15 @@ interface MuseBrowserViewProps {
   bridges: BridgeChannel[];
   browserTabs: BrowserTabState[];
   activeTabAccountId: string;
+  maxActiveIframes: number;
   sharedCortex: SharedCortexState;
   loadingByAccount: Record<string, boolean>;
   onSelectTabAccount: (accountId: string) => void;
   onOpenAccountTab: (accountId: string) => void;
   onCloseAccountTab: (accountId: string) => void;
+  onChangeMaxActiveIframes: (nextMax: number) => void;
+  onHibernateTab: (accountId: string) => void;
+  onWakeTab: (accountId: string) => void;
   onNavigateTab: (accountId: string, rawUrl: string) => string | undefined;
   onReloadTab: (accountId: string) => void;
   onBackTab: (accountId: string) => void;
@@ -59,16 +73,32 @@ interface MuseBrowserViewProps {
   onJumpToCortexStudio: () => void;
 }
 
+function downloadTextFile(filename: string, content: string, mimeType: string) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
 export function MuseBrowserView({
   accounts,
   bridges,
   browserTabs,
   activeTabAccountId,
+  maxActiveIframes,
   sharedCortex,
   loadingByAccount,
   onSelectTabAccount,
   onOpenAccountTab,
   onCloseAccountTab,
+  onChangeMaxActiveIframes,
+  onHibernateTab,
+  onWakeTab,
   onNavigateTab,
   onReloadTab,
   onBackTab,
@@ -234,15 +264,17 @@ export function MuseBrowserView({
   };
 
   const handleCopyBootstrapPacket = async () => {
-    if (!activeAccount || !navigator.clipboard) return;
+    if (!activeAccount) return;
     const packet = buildMuseWebBootstrapMarkdown(
       activeAccount,
       sharedCortex,
       bootstrapObjective
     );
-    await navigator.clipboard.writeText(packet);
+    const copied = await copyTextSafely(packet);
     setBootstrapNotice(
-      `Context Handshake Packet (${activeAccount.containerId}) disalin — siap ditempel ke chat muse.ai.`
+      copied
+        ? `Context Handshake Packet (${activeAccount.containerId}) disalin — siap ditempel ke chat muse.ai.`
+        : `Papan klip dibatasi browser — gunakan tombol Unduh .md untuk ${activeAccount.containerId}.`
     );
     setTimeout(() => setBootstrapNotice(null), 3500);
   };
@@ -254,17 +286,53 @@ export function MuseBrowserView({
       sharedCortex,
       bootstrapObjective
     );
-    const blob = new Blob([packet], { type: "text/markdown;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `bootstrap-${activeAccount.containerId.toLowerCase()}.md`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    downloadTextFile(
+      `bootstrap-${activeAccount.containerId.toLowerCase()}.md`,
+      packet,
+      "text/markdown;charset=utf-8"
+    );
     setBootstrapNotice(
       `File bootstrap-${activeAccount.containerId.toLowerCase()}.md berhasil diunduh.`
+    );
+    setTimeout(() => setBootstrapNotice(null), 3500);
+  };
+
+  const handleCopyDeterministicBundle = async () => {
+    if (!activeAccount) return;
+    const bundle = buildDeterministicHandoffBundle(
+      activeAccount,
+      sharedCortex,
+      bootstrapObjective
+    );
+    const copied = await copyTextSafely(bundle.combinedClipboardText);
+    setBootstrapNotice(
+      copied
+        ? `Paket AGENTS.md + PROJECT_STATE.json (${activeAccount.containerId}) berhasil disalin.`
+        : `Papan klip dibatasi browser — gunakan tombol Unduh AGENTS+STATE untuk ${activeAccount.containerId}.`
+    );
+    setTimeout(() => setBootstrapNotice(null), 3500);
+  };
+
+  const handleDownloadDeterministicBundle = () => {
+    if (!activeAccount) return;
+    const bundle = buildDeterministicHandoffBundle(
+      activeAccount,
+      sharedCortex,
+      bootstrapObjective
+    );
+    const cidLower = activeAccount.containerId.toLowerCase();
+    downloadTextFile(
+      `AGENTS-${cidLower}.md`,
+      bundle.agentsMd,
+      "text/markdown;charset=utf-8"
+    );
+    downloadTextFile(
+      `PROJECT_STATE-${cidLower}.json`,
+      bundle.projectStateJson,
+      "application/json;charset=utf-8"
+    );
+    setBootstrapNotice(
+      `Berkas AGENTS-${cidLower}.md & PROJECT_STATE-${cidLower}.json berhasil diunduh.`
     );
     setTimeout(() => setBootstrapNotice(null), 3500);
   };
@@ -312,111 +380,159 @@ export function MuseBrowserView({
     ? Boolean(loadingByAccount[selectedTargetAccount.id])
     : false;
 
+  const mountedTabCount = browserTabs.filter(
+    (t) => !isTabHibernated(t)
+  ).length;
+  const hibernatedTabCount = browserTabs.length - mountedTabCount;
+  const activeTabIsHibernated = activeTab ? isTabHibernated(activeTab) : false;
+
+  const iframeCapOptions = Array.from(
+    { length: MAX_ACTIVE_IFRAMES_CAP - MIN_ACTIVE_IFRAMES + 1 },
+    (_, i) => MIN_ACTIVE_IFRAMES + i
+  );
+
   return (
     <section
       aria-label="Multi-Tab Web Browser Muse AI"
       className="bg-zinc-900/80 border border-white/10 rounded-xl overflow-hidden flex flex-col min-h-[740px]"
     >
-      {/* 1. Multi-Account Web Tab Strip with Dynamic Container Accent Underline */}
-      <div
-        role="tablist"
-        aria-label="Tab akun web muse.ai"
-        className="bg-zinc-950/90 border-b border-white/10 px-2 pt-2 flex items-center gap-1 overflow-x-auto"
-      >
-        {browserTabs.map((tab) => {
-          const acc = accounts.find((a) => a.id === tab.accountId);
-          if (!acc) return null;
-          const isSelected = activeTab?.accountId === acc.id;
-          const accent = getAccentThemeClasses(acc.accentColor);
+      {/* 1. Multi-Account Web Tab Strip with Dynamic Container Accent Underline & LRU Cap Control */}
+      <div className="bg-zinc-950/90 border-b border-white/10 px-2 pt-2 flex items-center justify-between gap-2">
+        <div
+          role="tablist"
+          aria-label="Tab akun web muse.ai"
+          className="flex items-center gap-1 overflow-x-auto min-w-0 flex-1"
+        >
+          {browserTabs.map((tab) => {
+            const acc = accounts.find((a) => a.id === tab.accountId);
+            if (!acc) return null;
+            const isSelected = activeTab?.accountId === acc.id;
+            const sleeping = isTabHibernated(tab);
+            const accent = getAccentThemeClasses(acc.accentColor);
 
-          let shortHost = "muse.ai";
-          try {
-            shortHost = new URL(tab.currentUrl).hostname.replace(/^www\./, "");
-          } catch {
-            shortHost = "muse.ai";
-          }
+            let shortHost = "muse.ai";
+            try {
+              shortHost = new URL(tab.currentUrl).hostname.replace(/^www\./, "");
+            } catch {
+              shortHost = "muse.ai";
+            }
 
-          return (
-            <div
-              key={tab.tabId}
-              className={`group flex items-center gap-2 pl-3 pr-2 py-2 rounded-t-lg border-t border-x text-xs transition-colors shrink-0 max-w-[252px] ${
-                isSelected
-                  ? `bg-zinc-900 border-white/15 text-zinc-100 font-semibold ${accent.activeTabBorder}`
-                  : "bg-zinc-900/40 border-transparent text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-200"
-              }`}
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={isSelected}
-                onClick={() => onSelectTabAccount(acc.id)}
-                className="flex items-center gap-2 min-w-0 text-left"
+            return (
+              <div
+                key={tab.tabId}
+                className={`group flex items-center gap-2 pl-3 pr-2 py-2 rounded-t-lg border-t border-x text-xs transition-colors shrink-0 max-w-[258px] ${
+                  isSelected
+                    ? `bg-zinc-900 border-white/15 text-zinc-100 font-semibold ${accent.activeTabBorder}`
+                    : sleeping
+                      ? "bg-zinc-950/60 border-transparent text-zinc-500 hover:bg-zinc-900/70 hover:text-zinc-300"
+                      : "bg-zinc-900/40 border-transparent text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-200"
+                }`}
               >
-                <AccountAvatar
-                  name={acc.name}
-                  avatarUrl={acc.avatarUrl}
-                  accentColor={acc.accentColor}
-                  size="sm"
-                />
-                <div className="min-w-0">
-                  <div className="truncate">{acc.name}</div>
-                  <div className="text-[10px] font-mono tabular-nums text-zinc-400 truncate">
-                    {acc.containerId} · {shortHost}
-                  </div>
-                </div>
-              </button>
-
-              {browserTabs.length > 1 && (
                 <button
                   type="button"
-                  onClick={() => onCloseAccountTab(acc.id)}
-                  aria-label={`Tutup tab browser ${acc.name}`}
-                  className="p-1 text-zinc-500 hover:text-zinc-200 rounded"
+                  role="tab"
+                  aria-selected={isSelected}
+                  onClick={() => onSelectTabAccount(acc.id)}
+                  className="flex items-center gap-2 min-w-0 text-left"
                 >
-                  <X className="w-3 h-3" />
+                  <AccountAvatar
+                    name={acc.name}
+                    avatarUrl={acc.avatarUrl}
+                    accentColor={acc.accentColor}
+                    size="sm"
+                  />
+                  <div className="min-w-0">
+                    <div className="truncate flex items-center gap-1.5">
+                      <span className="truncate">{acc.name}</span>
+                      {sleeping && (
+                        <Moon
+                          aria-label="Tab dihibernasi"
+                          className="w-3 h-3 text-amber-400 shrink-0"
+                        />
+                      )}
+                    </div>
+                    <div className="text-[10px] font-mono tabular-nums text-zinc-400 truncate">
+                      {acc.containerId} · {sleeping ? "Tidur" : shortHost}
+                    </div>
+                  </div>
                 </button>
-              )}
-            </div>
-          );
-        })}
 
-        {unopenedAccounts.length > 0 ? (
-          <div className="px-1 pb-1 shrink-0">
-            <label htmlFor="open-account-tab-select" className="sr-only">
-              Buka tab akun Muse lain
-            </label>
-            <select
-              id="open-account-tab-select"
-              aria-label="Buka tab akun Muse lain"
-              value=""
-              onChange={(e) => {
-                if (e.target.value) {
-                  onOpenAccountTab(e.target.value);
-                }
-              }}
-              className="text-xs bg-zinc-900 border border-white/15 rounded-md px-2.5 py-1.5 text-zinc-200 hover:border-white/25 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            >
-              <option value="">
-                + Buka Tab Akun ({unopenedAccounts.length})
-              </option>
-              {unopenedAccounts.map((acc) => (
-                <option key={acc.id} value={acc.id}>
-                  {acc.name} ({acc.containerId})
+                {browserTabs.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => onCloseAccountTab(acc.id)}
+                    aria-label={`Tutup tab browser ${acc.name}`}
+                    className="p-1 text-zinc-500 hover:text-zinc-200 rounded"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+
+          {unopenedAccounts.length > 0 ? (
+            <div className="px-1 pb-1 shrink-0">
+              <label htmlFor="open-account-tab-select" className="sr-only">
+                Buka tab akun Muse lain
+              </label>
+              <select
+                id="open-account-tab-select"
+                aria-label="Buka tab akun Muse lain"
+                value=""
+                onChange={(e) => {
+                  if (e.target.value) {
+                    onOpenAccountTab(e.target.value);
+                  }
+                }}
+                className="text-xs bg-zinc-900 border border-white/15 rounded-md px-2.5 py-1.5 text-zinc-200 hover:border-white/25 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                <option value="">
+                  + Buka Tab Akun ({unopenedAccounts.length})
                 </option>
-              ))}
-            </select>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={onOpenAddAccountModal}
-            aria-label="Tambah akun Muse baru untuk tab browser"
-            className="mb-1 ml-1 inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 rounded-md transition-colors whitespace-nowrap shrink-0"
+                {unopenedAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.name} ({acc.containerId})
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={onOpenAddAccountModal}
+              aria-label="Tambah akun Muse baru untuk tab browser"
+              className="mb-1 ml-1 inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 rounded-md transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Tab Akun Baru
+            </button>
+          )}
+        </div>
+
+        {/* LRU Simultaneous Active Iframe Cap Control (2..8) */}
+        <div className="hidden md:flex items-center gap-2 pb-1.5 pr-1 shrink-0 text-xs text-zinc-400">
+          <span className="font-mono tabular-nums whitespace-nowrap">
+            {mountedTabCount}/{maxActiveIframes} aktif
+            {hibernatedTabCount > 0 ? ` · ${hibernatedTabCount} tidur` : ""}
+          </span>
+          <label htmlFor="lru-max-iframes-select" className="sr-only">
+            Batas iframe aktif simultan (LRU)
+          </label>
+          <select
+            id="lru-max-iframes-select"
+            aria-label="Batas iframe aktif simultan (LRU)"
+            value={maxActiveIframes}
+            onChange={(e) => onChangeMaxActiveIframes(Number(e.target.value))}
+            className="text-xs font-mono tabular-nums bg-zinc-900 border border-white/15 rounded-md px-2 py-1 text-zinc-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
           >
-            <Plus className="w-3.5 h-3.5" />
-            Tab Akun Baru
-          </button>
-        )}
+            {iframeCapOptions.map((n) => (
+              <option key={n} value={n}>
+                Maks {n} Tab RAM
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {/* 2. Web Address Bar & Companion Cortex Dock Controls */}
@@ -504,8 +620,28 @@ export function MuseBrowserView({
               </button>
             </form>
 
-            {/* Per-Tab Cookie Reset + Companion Cortex Dock + Quick Bridge Toggles */}
-            <div className="flex items-center gap-1.5 shrink-0">
+            {/* Per-Tab Hibernate + Cookie Reset + Companion Cortex Dock + Quick Bridge Toggles */}
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              {activeTabIsHibernated ? (
+                <button
+                  type="button"
+                  onClick={() => onWakeTab(activeAccount.id)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  Bangunkan Tab
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onHibernateTab(activeAccount.id)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:text-amber-200 hover:bg-zinc-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Moon className="w-3.5 h-3.5" />
+                  Tidurkan Tab
+                </button>
+              )}
+
               <button
                 type="button"
                 disabled={resettingCookies}
@@ -583,9 +719,14 @@ export function MuseBrowserView({
 
       {/* 3. Direct Multi-Tab Web Viewport + Collapsible Companion Cortex / Bridge Dock */}
       <div className="flex-1 flex flex-col lg:flex-row min-h-[650px] bg-zinc-950">
-        {/* Persistent Web Tabs Area (keeps live muse.ai iframes on crisp white background) */}
-        <div className="flex-1 flex flex-col min-w-0 min-h-[650px] relative bg-white">
+        {/* Persistent Web Tabs Area (mounts ONLY active tabs <= maxActiveIframes; unmounts hibernated tabs to save RAM) */}
+        <div
+          className={`flex-1 flex flex-col min-w-0 min-h-[650px] relative ${
+            activeTabIsHibernated ? "bg-zinc-950" : "bg-white"
+          }`}
+        >
           {browserTabs.map((tab) => {
+            if (isTabHibernated(tab)) return null;
             const acc = accounts.find((a) => a.id === tab.accountId);
             if (!acc) return null;
             const isSelected = activeTab?.accountId === acc.id;
@@ -608,6 +749,41 @@ export function MuseBrowserView({
               />
             );
           })}
+
+          {activeTab && activeAccount && activeTabIsHibernated && (
+            <div className="flex-1 flex items-center justify-center p-8 bg-zinc-950">
+              <div className="max-w-md w-full bg-zinc-900/90 border border-white/10 rounded-xl p-6 text-center space-y-4">
+                <div className="mx-auto w-10 h-10 rounded-lg bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-amber-300">
+                  <Moon className="w-5 h-5" />
+                </div>
+                <div className="space-y-1.5">
+                  <h3 className="text-base font-semibold text-zinc-100">
+                    Tab Dihibernasi — Klik untuk Membangunkan
+                  </h3>
+                  <p className="text-xs text-zinc-400 leading-relaxed">
+                    Elemen iframe untuk kontainer{" "}
+                    <span className="font-mono text-zinc-200">
+                      {activeAccount.containerId}
+                    </span>{" "}
+                    ({activeAccount.name}) dilepas sementara dari memori DOM
+                    untuk menjaga pemakaian RAM tetap ringan. Riwayat navigasi
+                    dan sesi cookie kontainer tetap utuh.
+                  </p>
+                </div>
+                <div className="px-3 py-2 bg-zinc-950 border border-white/10 rounded-lg text-xs font-mono text-zinc-300 truncate">
+                  {activeTab.currentUrl}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onWakeTab(activeAccount.id)}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  Tab Dihibernasi — Klik untuk Membangunkan
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Collapsible Side Companion Dock */}
@@ -717,6 +893,30 @@ export function MuseBrowserView({
                       <Download className="w-3.5 h-3.5" />
                       Unduh .md
                     </button>
+                  </div>
+
+                  <div className="pt-2 border-t border-white/10 space-y-1.5">
+                    <div className="text-[11px] font-medium text-zinc-300">
+                      Bundel Handoff Deterministik (AGENTS.md + STATE.json)
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyDeterministicBundle()}
+                        className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-cyan-200 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/30 rounded-lg transition-colors whitespace-nowrap"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        Salin AGENTS+STATE
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDownloadDeterministicBundle}
+                        className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-white/10 rounded-lg transition-colors whitespace-nowrap"
+                      >
+                        <FileJson className="w-3.5 h-3.5" />
+                        Unduh AGENTS+STATE
+                      </button>
+                    </div>
                   </div>
 
                   {bootstrapNotice && (
