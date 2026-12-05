@@ -1,0 +1,6 @@
+{
+  "name": "MuseHub — Multi-Account Muse AI & Chat Bridge",
+  "description": "Manajer multi-akun Muse AI terisolasi dalam satu ruang kerja terpadu dengan fitur Muse Chat Bridge untuk menghubungkan dan mengolaborasikan antar akun secara langsung.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
