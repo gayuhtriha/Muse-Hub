@@ -3,9 +3,15 @@ import type { FormEvent } from "react";
 import { X } from "lucide-react";
 import type { MuseAccount, NewAccountInput } from "../utils/museWorkspaceLogic";
 import { validateAccountInput } from "../utils/museWorkspaceLogic";
+import type { ProjectCapsule } from "../utils/sharedCortexLogic";
+import {
+  ACCENT_COLOR_OPTIONS,
+  normalizeAccentColor,
+} from "../utils/sharedCortexLogic";
 
 interface AccountFormModalProps {
   existingAccounts: MuseAccount[];
+  projectCapsules: ProjectCapsule[];
   editingAccount?: MuseAccount | null;
   onClose: () => void;
   onSubmitAccount: (input: NewAccountInput, editingId?: string) => void;
@@ -13,6 +19,7 @@ interface AccountFormModalProps {
 
 export function AccountFormModal({
   existingAccounts,
+  projectCapsules,
   editingAccount,
   onClose,
   onSubmitAccount,
@@ -24,6 +31,16 @@ export function AccountFormModal({
   const [portalUrl, setPortalUrl] = useState(
     editingAccount?.portalUrl ?? "https://muse.ai/"
   );
+  const [accentColor, setAccentColor] = useState<string>(
+    normalizeAccentColor(editingAccount?.accentColor)
+  );
+  const [inheritGlobalDna, setInheritGlobalDna] = useState<boolean>(
+    editingAccount ? editingAccount.inheritGlobalDna !== false : true
+  );
+  const [subscribedCapsuleIds, setSubscribedCapsuleIds] = useState<string[]>(
+    editingAccount?.subscribedCapsuleIds ??
+      projectCapsules.map((c) => c.id)
+  );
   const [systemPrompt, setSystemPrompt] = useState(
     editingAccount?.systemPrompt ?? ""
   );
@@ -31,6 +48,14 @@ export function AccountFormModal({
     editingAccount?.memoryContext ?? ""
   );
   const [errors, setErrors] = useState<Record<string, string>>({});
+
+  const toggleCapsule = (capsuleId: string) => {
+    setSubscribedCapsuleIds((prev) =>
+      prev.includes(capsuleId)
+        ? prev.filter((id) => id !== capsuleId)
+        : [...prev, capsuleId]
+    );
+  };
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -40,6 +65,9 @@ export function AccountFormModal({
       email,
       role,
       portalUrl,
+      accentColor,
+      inheritGlobalDna,
+      subscribedCapsuleIds,
       systemPrompt,
       memoryContext,
     };
@@ -63,28 +91,28 @@ export function AccountFormModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="account-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 overflow-y-auto"
     >
-      <div className="bg-white border border-slate-200 rounded-xl max-w-lg w-full p-6 space-y-5 my-8">
+      <div className="bg-zinc-900 border border-white/15 rounded-xl max-w-xl w-full p-6 space-y-5 my-8">
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2
               id="account-modal-title"
-              className="text-base font-semibold text-slate-900"
+              className="text-base font-semibold text-zinc-100"
             >
               {editingAccount
-                ? `Edit Kontainer Akun ${editingAccount.name}`
+                ? `Edit Kontainer Akun ${editingAccount.name} (${editingAccount.containerId})`
                 : "Tambah Kontainer Akun Muse AI Baru"}
             </h2>
-            <p className="text-xs text-slate-500 mt-1">
-              Setiap akun dibuatkan kontainer sesi mandiri dan siap dihubungkan ke Muse Chat Bridge.
+            <p className="text-xs text-zinc-400 mt-1">
+              Akun baru otomatis memperoleh kontainer sesi terisolasi dan dapat langsung mewarisi pola proyek dari Shared Cortex.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Tutup formulir akun"
-            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg"
+            className="p-1.5 text-zinc-400 hover:text-zinc-100 rounded-lg"
           >
             <X className="w-4 h-4" />
           </button>
@@ -95,7 +123,7 @@ export function AccountFormModal({
             <div>
               <label
                 htmlFor="acc-name-input"
-                className="block text-xs font-medium text-slate-700 mb-1"
+                className="block text-xs font-medium text-zinc-300 mb-1"
               >
                 Nama Akun / Persona *
               </label>
@@ -105,10 +133,10 @@ export function AccountFormModal({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Contoh: Nadia Riset"
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full px-3 py-2 text-sm bg-zinc-950 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
               {errors.name && (
-                <p role="alert" className="mt-1 text-xs text-red-600">
+                <p role="alert" className="mt-1 text-xs text-rose-400">
                   {errors.name}
                 </p>
               )}
@@ -117,7 +145,7 @@ export function AccountFormModal({
             <div>
               <label
                 htmlFor="acc-handle-input"
-                className="block text-xs font-medium text-slate-700 mb-1"
+                className="block text-xs font-medium text-zinc-300 mb-1"
               >
                 Handle Muse *
               </label>
@@ -127,10 +155,10 @@ export function AccountFormModal({
                 value={handle}
                 onChange={(e) => setHandle(e.target.value)}
                 placeholder="@muse.nadia"
-                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full px-3 py-2 text-sm font-mono bg-zinc-950 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
               {errors.handle && (
-                <p role="alert" className="mt-1 text-xs text-red-600">
+                <p role="alert" className="mt-1 text-xs text-rose-400">
                   {errors.handle}
                 </p>
               )}
@@ -141,7 +169,7 @@ export function AccountFormModal({
             <div>
               <label
                 htmlFor="acc-email-input"
-                className="block text-xs font-medium text-slate-700 mb-1"
+                className="block text-xs font-medium text-zinc-300 mb-1"
               >
                 Email Identitas Sesi *
               </label>
@@ -151,10 +179,10 @@ export function AccountFormModal({
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="nadia@agensi-studio.id"
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full px-3 py-2 text-sm bg-zinc-950 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
               {errors.email && (
-                <p role="alert" className="mt-1 text-xs text-red-600">
+                <p role="alert" className="mt-1 text-xs text-rose-400">
                   {errors.email}
                 </p>
               )}
@@ -163,7 +191,7 @@ export function AccountFormModal({
             <div>
               <label
                 htmlFor="acc-role-input"
-                className="block text-xs font-medium text-slate-700 mb-1"
+                className="block text-xs font-medium text-zinc-300 mb-1"
               >
                 Peran Spesialisasi *
               </label>
@@ -172,43 +200,117 @@ export function AccountFormModal({
                 type="text"
                 value={role}
                 onChange={(e) => setRole(e.target.value)}
-                placeholder="Analis SEO & Konten"
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                placeholder="Arsitek Otomasi & QA"
+                className="w-full px-3 py-2 text-sm bg-zinc-950 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
               {errors.role && (
-                <p role="alert" className="mt-1 text-xs text-red-600">
+                <p role="alert" className="mt-1 text-xs text-rose-400">
                   {errors.role}
                 </p>
               )}
             </div>
           </div>
 
-          <div>
-            <label
-              htmlFor="acc-url-input"
-              className="block text-xs font-medium text-slate-700 mb-1"
-            >
-              URL Endpoint Sesi (Opsional)
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+            <div className="sm:col-span-7">
+              <label
+                htmlFor="acc-url-input"
+                className="block text-xs font-medium text-zinc-300 mb-1"
+              >
+                URL Endpoint Sesi (Opsional)
+              </label>
+              <input
+                id="acc-url-input"
+                type="url"
+                value={portalUrl}
+                onChange={(e) => setPortalUrl(e.target.value)}
+                placeholder="https://muse.ai/"
+                className="w-full px-3 py-2 text-sm font-mono bg-zinc-950 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+              {errors.portalUrl && (
+                <p role="alert" className="mt-1 text-xs text-rose-400">
+                  {errors.portalUrl}
+                </p>
+              )}
+            </div>
+
+            <div className="sm:col-span-5">
+              <span className="block text-xs font-medium text-zinc-300 mb-1.5">
+                Warna Identitas Kontainer
+              </span>
+              <div className="flex items-center gap-2 px-3 py-2 bg-zinc-950 border border-white/15 rounded-lg">
+                {ACCENT_COLOR_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setAccentColor(opt.key)}
+                    aria-label={`Pilih warna kontainer ${opt.label}`}
+                    className={`w-5 h-5 rounded-full ${opt.swatchBg} ${
+                      accentColor === opt.key
+                        ? "ring-2 ring-white ring-offset-2 ring-offset-zinc-950"
+                        : "opacity-55 hover:opacity-100"
+                    }`}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Shared Engineering Cortex Inheritance Block */}
+          <div className="p-3.5 bg-zinc-950/80 border border-white/10 rounded-lg space-y-3">
+            <label className="flex items-center justify-between gap-3 cursor-pointer">
+              <div>
+                <span className="block text-xs font-semibold text-zinc-200">
+                  Warisi Global Engineering DNA
+                </span>
+                <span className="block text-[11px] text-zinc-400">
+                  Sertakan standar arsitektur modular & validasi universal secara otomatis
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={inheritGlobalDna}
+                onChange={(e) => setInheritGlobalDna(e.target.checked)}
+                className="rounded border-white/20 bg-zinc-900 text-indigo-500 focus:ring-indigo-500"
+              />
             </label>
-            <input
-              id="acc-url-input"
-              type="url"
-              value={portalUrl}
-              onChange={(e) => setPortalUrl(e.target.value)}
-              placeholder="https://muse.ai/"
-              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
-            {errors.portalUrl && (
-              <p role="alert" className="mt-1 text-xs text-red-600">
-                {errors.portalUrl}
-              </p>
+
+            {projectCapsules.length > 0 && (
+              <div className="pt-2.5 border-t border-white/10 space-y-1.5">
+                <span className="block text-xs font-medium text-zinc-300">
+                  Warisi Kapsul Pola Proyek ({subscribedCapsuleIds.length} dipilih)
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-28 overflow-y-auto">
+                  {projectCapsules.map((cap) => {
+                    const checked = subscribedCapsuleIds.includes(cap.id);
+                    return (
+                      <label
+                        key={cap.id}
+                        className={`flex items-center gap-2 px-2.5 py-1.5 rounded-md border text-xs cursor-pointer transition-colors ${
+                          checked
+                            ? "bg-indigo-500/15 border-indigo-400/35 text-zinc-100"
+                            : "bg-zinc-900/70 border-white/10 text-zinc-400"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleCapsule(cap.id)}
+                          className="rounded border-white/20 bg-zinc-900 text-indigo-500 focus:ring-indigo-500"
+                        />
+                        <span className="truncate">{cap.name}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
             )}
           </div>
 
           <div>
             <label
               htmlFor="acc-sysprompt-input"
-              className="block text-xs font-medium text-slate-700 mb-1"
+              className="block text-xs font-medium text-zinc-300 mb-1"
             >
               Instruksi Persona & Cara Kerja Akun *
             </label>
@@ -218,10 +320,10 @@ export function AccountFormModal({
               value={systemPrompt}
               onChange={(e) => setSystemPrompt(e.target.value)}
               placeholder="Jelaskan fokus keahlian, gaya analisis, dan batasan jawaban akun Muse ini..."
-              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="w-full px-3 py-2 text-sm bg-zinc-950 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
             {errors.systemPrompt && (
-              <p role="alert" className="mt-1 text-xs text-red-600">
+              <p role="alert" className="mt-1 text-xs text-rose-400">
                 {errors.systemPrompt}
               </p>
             )}
@@ -230,31 +332,31 @@ export function AccountFormModal({
           <div>
             <label
               htmlFor="acc-memory-input"
-              className="block text-xs font-medium text-slate-700 mb-1"
+              className="block text-xs font-medium text-zinc-300 mb-1"
             >
-              Catatan Memori Awal (Opsional)
+              Catatan Memori Lokal Kontainer (Opsional)
             </label>
             <textarea
               id="acc-memory-input"
               rows={2}
               value={memoryContext}
               onChange={(e) => setMemoryContext(e.target.value)}
-              placeholder="Konteks proyek atau pedoman brand yang disimpan khusus di kontainer ini..."
-              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+              placeholder="Konteks khusus yang hanya berlaku untuk kontainer akun ini..."
+              className="w-full px-3 py-2 text-sm bg-zinc-950 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/10">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="px-4 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               Batal
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="px-4 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               {editingAccount ? "Simpan Perubahan" : "Buat Kontainer Akun"}
             </button>

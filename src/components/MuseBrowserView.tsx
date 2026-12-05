@@ -1,10 +1,14 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowRight,
   ArrowRightLeft,
   CheckCircle2,
+  Copy,
+  Cpu,
+  Download,
   Home,
   Lock,
   Plus,
@@ -16,13 +20,20 @@ import {
 import type { BridgeChannel, MuseAccount } from "../utils/museWorkspaceLogic";
 import type { BrowserTabState } from "../utils/museBrowserLogic";
 import { buildIframeSrcForTab } from "../utils/museBrowserLogic";
+import type { SharedCortexState } from "../utils/sharedCortexLogic";
+import {
+  buildMuseWebBootstrapMarkdown,
+  getAccentThemeClasses,
+} from "../utils/sharedCortexLogic";
 import { AccountAvatar } from "./AccountAvatar";
+import { MemoryBudgetBar } from "./MemoryBudgetBar";
 
 interface MuseBrowserViewProps {
   accounts: MuseAccount[];
   bridges: BridgeChannel[];
   browserTabs: BrowserTabState[];
   activeTabAccountId: string;
+  sharedCortex: SharedCortexState;
   loadingByAccount: Record<string, boolean>;
   onSelectTabAccount: (accountId: string) => void;
   onOpenAccountTab: (accountId: string) => void;
@@ -38,8 +49,14 @@ interface MuseBrowserViewProps {
     noteText: string,
     autoReply: boolean
   ) => Promise<void>;
+  onCaptureWebOutputToCortex: (
+    sourceAccountId: string,
+    rawWebText: string,
+    targetCapsuleId: string | "new" | "episodic_only"
+  ) => Promise<{ ok: boolean; message: string }>;
   onOpenAddAccountModal: () => void;
   onJumpToFullBridge: () => void;
+  onJumpToCortexStudio: () => void;
 }
 
 export function MuseBrowserView({
@@ -47,6 +64,7 @@ export function MuseBrowserView({
   bridges,
   browserTabs,
   activeTabAccountId,
+  sharedCortex,
   loadingByAccount,
   onSelectTabAccount,
   onOpenAccountTab,
@@ -57,8 +75,10 @@ export function MuseBrowserView({
   onForwardTab,
   onSyncInternalTabUrl,
   onSendQuickNoteBetweenAccounts,
+  onCaptureWebOutputToCortex,
   onOpenAddAccountModal,
   onJumpToFullBridge,
+  onJumpToCortexStudio,
 }: MuseBrowserViewProps) {
   const activeTab =
     browserTabs.find((t) => t.accountId === activeTabAccountId) ??
@@ -78,8 +98,24 @@ export function MuseBrowserView({
   );
   const [resettingCookies, setResettingCookies] = useState(false);
 
-  // Collapsible Quick Muse Chat Bridge Drawer alongside live web tabs
-  const [quickBridgeOpen, setQuickBridgeOpen] = useState(false);
+  // Collapsible Companion Dock alongside live web tabs ("cortex" | "bridge")
+  const [companionDockOpen, setCompanionDockOpen] = useState(false);
+  const [dockTab, setDockTab] = useState<"cortex" | "bridge">("cortex");
+
+  // Cortex Bootstrap & Web Capture state
+  const [bootstrapObjective, setBootstrapObjective] = useState("");
+  const [bootstrapNotice, setBootstrapNotice] = useState<string | null>(null);
+  const [capturedWebText, setCapturedWebText] = useState("");
+  const [captureTarget, setCaptureTarget] = useState<string>(
+    sharedCortex.projectCapsules[0]?.id ?? "new"
+  );
+  const [capturingBusy, setCapturingBusy] = useState(false);
+  const [captureFeedback, setCaptureFeedback] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+
+  // Inter-Account Quick Bridge state
   const [targetAccountId, setTargetAccountId] = useState<string>("");
   const [quickNote, setQuickNote] = useState("");
   const [autoTriggerReply, setAutoTriggerReply] = useState(true);
@@ -131,17 +167,17 @@ export function MuseBrowserView({
 
   if (accounts.length === 0) {
     return (
-      <section className="bg-white border border-slate-200 rounded-xl p-10 text-center max-w-xl mx-auto my-8">
-        <h2 className="text-lg font-semibold text-slate-900">
+      <section className="bg-zinc-900/75 border border-white/10 rounded-xl p-10 text-center max-w-xl mx-auto my-8">
+        <h2 className="text-lg font-semibold text-zinc-100">
           Belum Ada Tab Akun Muse AI
         </h2>
-        <p className="mt-2 text-sm text-slate-600">
+        <p className="mt-2 text-sm text-zinc-400">
           Tambahkan akun Muse AI untuk membuka tab web terisolasi langsung ke halaman https://muse.ai/.
         </p>
         <button
           type="button"
           onClick={onOpenAddAccountModal}
-          className="mt-5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          className="mt-5 px-4 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
         >
           Tambah Akun Pertama
         </button>
@@ -197,13 +233,65 @@ export function MuseBrowserView({
     }
   };
 
+  const handleCopyBootstrapPacket = async () => {
+    if (!activeAccount || !navigator.clipboard) return;
+    const packet = buildMuseWebBootstrapMarkdown(
+      activeAccount,
+      sharedCortex,
+      bootstrapObjective
+    );
+    await navigator.clipboard.writeText(packet);
+    setBootstrapNotice(
+      `Context Handshake Packet (${activeAccount.containerId}) disalin — siap ditempel ke chat muse.ai.`
+    );
+    setTimeout(() => setBootstrapNotice(null), 3500);
+  };
+
+  const handleDownloadBootstrapPacket = () => {
+    if (!activeAccount) return;
+    const packet = buildMuseWebBootstrapMarkdown(
+      activeAccount,
+      sharedCortex,
+      bootstrapObjective
+    );
+    const blob = new Blob([packet], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `bootstrap-${activeAccount.containerId.toLowerCase()}.md`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    setBootstrapNotice(
+      `File bootstrap-${activeAccount.containerId.toLowerCase()}.md berhasil diunduh.`
+    );
+    setTimeout(() => setBootstrapNotice(null), 3500);
+  };
+
+  const handleCaptureWebSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeAccount || !capturedWebText.trim() || capturingBusy) return;
+    setCapturingBusy(true);
+    setCaptureFeedback(null);
+    try {
+      const result = await onCaptureWebOutputToCortex(
+        activeAccount.id,
+        capturedWebText.trim(),
+        captureTarget
+      );
+      setCaptureFeedback(result);
+      if (result.ok) {
+        setCapturedWebText("");
+      }
+    } finally {
+      setCapturingBusy(false);
+    }
+  };
+
   const handleQuickBridgeSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (
-      !activeAccount ||
-      !selectedTargetAccount ||
-      !quickNote.trim()
-    ) {
+    if (!activeAccount || !selectedTargetAccount || !quickNote.trim()) {
       return;
     }
     const text = quickNote.trim();
@@ -227,18 +315,19 @@ export function MuseBrowserView({
   return (
     <section
       aria-label="Multi-Tab Web Browser Muse AI"
-      className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col min-h-[740px]"
+      className="bg-zinc-900/80 border border-white/10 rounded-xl overflow-hidden flex flex-col min-h-[740px]"
     >
-      {/* 1. Multi-Account Web Tab Strip */}
+      {/* 1. Multi-Account Web Tab Strip with Dynamic Container Accent Underline */}
       <div
         role="tablist"
         aria-label="Tab akun web muse.ai"
-        className="bg-slate-100 border-b border-slate-200 px-2 pt-2 flex items-center gap-1 overflow-x-auto"
+        className="bg-zinc-950/90 border-b border-white/10 px-2 pt-2 flex items-center gap-1 overflow-x-auto"
       >
         {browserTabs.map((tab) => {
           const acc = accounts.find((a) => a.id === tab.accountId);
           if (!acc) return null;
           const isSelected = activeTab?.accountId === acc.id;
+          const accent = getAccentThemeClasses(acc.accentColor);
 
           let shortHost = "muse.ai";
           try {
@@ -250,10 +339,10 @@ export function MuseBrowserView({
           return (
             <div
               key={tab.tabId}
-              className={`group flex items-center gap-2 pl-3 pr-2 py-2 rounded-t-lg border-t border-x text-xs transition-colors shrink-0 max-w-[248px] ${
+              className={`group flex items-center gap-2 pl-3 pr-2 py-2 rounded-t-lg border-t border-x text-xs transition-colors shrink-0 max-w-[252px] ${
                 isSelected
-                  ? "bg-white border-slate-200 text-slate-900 font-semibold"
-                  : "bg-slate-200/60 border-transparent text-slate-600 hover:bg-slate-200 hover:text-slate-900"
+                  ? `bg-zinc-900 border-white/15 text-zinc-100 font-semibold ${accent.activeTabBorder}`
+                  : "bg-zinc-900/40 border-transparent text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-200"
               }`}
             >
               <button
@@ -266,11 +355,12 @@ export function MuseBrowserView({
                 <AccountAvatar
                   name={acc.name}
                   avatarUrl={acc.avatarUrl}
+                  accentColor={acc.accentColor}
                   size="sm"
                 />
                 <div className="min-w-0">
                   <div className="truncate">{acc.name}</div>
-                  <div className="text-[10px] font-mono tabular-nums text-slate-500 truncate">
+                  <div className="text-[10px] font-mono tabular-nums text-zinc-400 truncate">
                     {acc.containerId} · {shortHost}
                   </div>
                 </div>
@@ -281,7 +371,7 @@ export function MuseBrowserView({
                   type="button"
                   onClick={() => onCloseAccountTab(acc.id)}
                   aria-label={`Tutup tab browser ${acc.name}`}
-                  className="p-1 text-slate-400 hover:text-slate-800 rounded"
+                  className="p-1 text-zinc-500 hover:text-zinc-200 rounded"
                 >
                   <X className="w-3 h-3" />
                 </button>
@@ -304,7 +394,7 @@ export function MuseBrowserView({
                   onOpenAccountTab(e.target.value);
                 }
               }}
-              className="text-xs bg-white border border-slate-300 rounded-md px-2.5 py-1.5 text-slate-700 hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="text-xs bg-zinc-900 border border-white/15 rounded-md px-2.5 py-1.5 text-zinc-200 hover:border-white/25 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             >
               <option value="">
                 + Buka Tab Akun ({unopenedAccounts.length})
@@ -321,7 +411,7 @@ export function MuseBrowserView({
             type="button"
             onClick={onOpenAddAccountModal}
             aria-label="Tambah akun Muse baru untuk tab browser"
-            className="mb-1 ml-1 inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 rounded-md transition-colors whitespace-nowrap shrink-0"
+            className="mb-1 ml-1 inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 rounded-md transition-colors whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
             Tab Akun Baru
@@ -329,9 +419,9 @@ export function MuseBrowserView({
         )}
       </div>
 
-      {/* 2. Web Address Bar & Container Controls */}
+      {/* 2. Web Address Bar & Companion Cortex Dock Controls */}
       {activeTab && activeAccount && (
-        <div className="px-3 py-2 bg-white border-b border-slate-200 space-y-2">
+        <div className="px-3 py-2 bg-zinc-900 border-b border-white/10 space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             {/* Back / Forward / Reload / Home */}
             <div className="inline-flex items-center gap-0.5 shrink-0">
@@ -340,7 +430,7 @@ export function MuseBrowserView({
                 disabled={activeTab.historyIndex <= 0}
                 onClick={() => onBackTab(activeAccount.id)}
                 aria-label="Halaman sebelumnya"
-                className="p-2 text-slate-600 hover:bg-slate-100 rounded-lg disabled:opacity-35 transition-colors"
+                className="p-2 text-zinc-300 hover:bg-zinc-800 rounded-lg disabled:opacity-35 transition-colors"
               >
                 <ArrowLeft className="w-4 h-4" />
               </button>
@@ -351,7 +441,7 @@ export function MuseBrowserView({
                 }
                 onClick={() => onForwardTab(activeAccount.id)}
                 aria-label="Halaman berikutnya"
-                className="p-2 text-slate-600 hover:bg-slate-100 rounded-lg disabled:opacity-35 transition-colors"
+                className="p-2 text-zinc-300 hover:bg-zinc-800 rounded-lg disabled:opacity-35 transition-colors"
               >
                 <ArrowRight className="w-4 h-4" />
               </button>
@@ -359,7 +449,7 @@ export function MuseBrowserView({
                 type="button"
                 onClick={() => onReloadTab(activeAccount.id)}
                 aria-label="Muat ulang halaman tab"
-                className="p-2 text-slate-600 hover:bg-slate-100 rounded-lg transition-colors"
+                className="p-2 text-zinc-300 hover:bg-zinc-800 rounded-lg transition-colors"
               >
                 <RefreshCw className="w-4 h-4" />
               </button>
@@ -369,7 +459,7 @@ export function MuseBrowserView({
                   onNavigateTab(activeAccount.id, "https://muse.ai/")
                 }
                 aria-label="Ke beranda https://muse.ai/"
-                className="p-2 text-slate-600 hover:bg-slate-100 rounded-lg transition-colors"
+                className="p-2 text-zinc-300 hover:bg-zinc-800 rounded-lg transition-colors"
               >
                 <Home className="w-4 h-4" />
               </button>
@@ -380,17 +470,17 @@ export function MuseBrowserView({
               onSubmit={handleAddressSubmit}
               className="flex-1 min-w-[220px] flex items-center gap-2"
             >
-              <div className="flex-1 flex items-center gap-2 px-3 py-1.5 bg-slate-100 border border-slate-200 focus-within:bg-white focus-within:border-blue-600 focus-within:ring-2 focus-within:ring-blue-600/20 rounded-lg">
+              <div className="flex-1 flex items-center gap-2 px-3 py-1.5 bg-zinc-950 border border-white/10 focus-within:border-indigo-400 focus-within:ring-2 focus-within:ring-indigo-500/20 rounded-lg">
                 <Lock
                   aria-hidden="true"
-                  className="w-3.5 h-3.5 text-emerald-600 shrink-0"
+                  className="w-3.5 h-3.5 text-emerald-400 shrink-0"
                 />
-                <span className="text-[11px] font-mono tabular-nums text-slate-600 hidden sm:inline shrink-0">
+                <span className="text-[11px] font-mono tabular-nums text-indigo-300 hidden sm:inline shrink-0">
                   {activeAccount.containerId}
                 </span>
                 <span
                   aria-hidden="true"
-                  className="text-slate-300 hidden sm:inline"
+                  className="text-zinc-600 hidden sm:inline"
                 >
                   |
                 </span>
@@ -403,24 +493,24 @@ export function MuseBrowserView({
                   value={addressInput}
                   onChange={(e) => setAddressInput(e.target.value)}
                   placeholder="https://muse.ai/"
-                  className="flex-1 min-w-0 bg-transparent text-xs sm:text-sm font-mono text-slate-900 focus:outline-none"
+                  className="flex-1 min-w-0 bg-transparent text-xs sm:text-sm font-mono text-zinc-100 focus:outline-none"
                 />
               </div>
               <button
                 type="submit"
-                className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="px-3 py-1.5 text-xs font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-white/10 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 Buka
               </button>
             </form>
 
-            {/* Per-Tab Cookie Reset & Optional Quick Muse Chat Drawer Toggle */}
+            {/* Per-Tab Cookie Reset + Companion Cortex Dock + Quick Bridge Toggles */}
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 disabled={resettingCookies}
                 onClick={handleResetTabCookies}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:text-white hover:bg-zinc-800 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 Reset Cookie Tab
@@ -428,16 +518,44 @@ export function MuseBrowserView({
 
               <button
                 type="button"
-                aria-expanded={quickBridgeOpen}
-                onClick={() => setQuickBridgeOpen((prev) => !prev)}
+                aria-expanded={companionDockOpen && dockTab === "cortex"}
+                onClick={() => {
+                  if (companionDockOpen && dockTab === "cortex") {
+                    setCompanionDockOpen(false);
+                  } else {
+                    setDockTab("cortex");
+                    setCompanionDockOpen(true);
+                  }
+                }}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                  quickBridgeOpen
-                    ? "bg-slate-900 text-white"
-                    : "text-slate-700 bg-slate-100 hover:bg-slate-200"
+                  companionDockOpen && dockTab === "cortex"
+                    ? "bg-indigo-600 text-white"
+                    : "text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-white/10"
+                }`}
+              >
+                <Cpu className="w-3.5 h-3.5" />
+                Companion Cortex
+              </button>
+
+              <button
+                type="button"
+                aria-expanded={companionDockOpen && dockTab === "bridge"}
+                onClick={() => {
+                  if (companionDockOpen && dockTab === "bridge") {
+                    setCompanionDockOpen(false);
+                  } else {
+                    setDockTab("bridge");
+                    setCompanionDockOpen(true);
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                  companionDockOpen && dockTab === "bridge"
+                    ? "bg-indigo-600 text-white"
+                    : "text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-white/10"
                 }`}
               >
                 <ArrowRightLeft className="w-3.5 h-3.5" />
-                Panel Muse Chat
+                Jembatan Tab
               </button>
             </div>
           </div>
@@ -445,7 +563,7 @@ export function MuseBrowserView({
           {urlError && (
             <div
               role="alert"
-              className="px-3 py-2 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800"
+              className="px-3 py-2 bg-rose-500/15 border border-rose-500/30 rounded-lg text-xs text-rose-200"
             >
               {urlError}
             </div>
@@ -454,18 +572,18 @@ export function MuseBrowserView({
           {cookieResetNotice && (
             <div
               role="status"
-              className="px-3 py-2 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-900 flex items-center gap-2"
+              className="px-3 py-2 bg-emerald-500/15 border border-emerald-500/30 rounded-lg text-xs text-emerald-200 flex items-center gap-2"
             >
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               <span>{cookieResetNotice}</span>
             </div>
           )}
         </div>
       )}
 
-      {/* 3. Direct Multi-Tab Web Viewport + Optional Side Muse Chat Drawer */}
-      <div className="flex-1 flex flex-col lg:flex-row min-h-[650px] bg-white">
-        {/* Persistent Web Tabs Area (keeps all open tabs mounted so switching tabs never loses state) */}
+      {/* 3. Direct Multi-Tab Web Viewport + Collapsible Companion Cortex / Bridge Dock */}
+      <div className="flex-1 flex flex-col lg:flex-row min-h-[650px] bg-zinc-950">
+        {/* Persistent Web Tabs Area (keeps live muse.ai iframes on crisp white background) */}
         <div className="flex-1 flex flex-col min-w-0 min-h-[650px] relative bg-white">
           {browserTabs.map((tab) => {
             const acc = accounts.find((a) => a.id === tab.accountId);
@@ -492,40 +610,229 @@ export function MuseBrowserView({
           })}
         </div>
 
-        {/* Collapsible Side Panel: Quick Inter-Account Muse Chat Bridge */}
-        {quickBridgeOpen && activeAccount && (
+        {/* Collapsible Side Companion Dock */}
+        {companionDockOpen && activeAccount && (
           <aside
-            aria-label="Panel Cepat Muse Chat Antar Tab"
-            className="w-full lg:w-88 shrink-0 border-t lg:border-t-0 lg:border-l border-slate-200 bg-slate-50 flex flex-col"
+            aria-label="Companion Cortex Dock dan Jembatan Tab"
+            className="w-full lg:w-96 shrink-0 border-t lg:border-t-0 lg:border-l border-white/10 bg-zinc-900 flex flex-col"
           >
-            <div className="p-3.5 bg-white border-b border-slate-200 flex items-center justify-between gap-2">
-              <div>
-                <h2 className="text-xs font-semibold text-slate-900">
-                  Jembatan Cepat Antar Akun
-                </h2>
-                <p className="text-[11px] text-slate-500 mt-0.5">
-                  Dari tab {activeAccount.containerId} ({activeAccount.handle})
-                </p>
+            {/* Dock Header & Mode Switcher */}
+            <div className="p-3.5 bg-zinc-950/70 border-b border-white/10 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-xs font-semibold text-zinc-100">
+                    {dockTab === "cortex"
+                      ? "Companion Cortex Dock"
+                      : "Jembatan Cepat Antar Tab"}
+                  </h2>
+                  <p className="text-[11px] font-mono text-zinc-400 mt-0.5">
+                    {activeAccount.containerId} · {activeAccount.handle}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCompanionDockOpen(false)}
+                  aria-label="Tutup panel pendamping tab"
+                  className="p-1 text-zinc-400 hover:text-zinc-100 rounded"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setQuickBridgeOpen(false)}
-                aria-label="Tutup panel cepat Muse Chat"
-                className="p-1 text-slate-400 hover:text-slate-700 rounded"
-              >
-                <X className="w-4 h-4" />
-              </button>
+
+              <div className="grid grid-cols-2 gap-1 p-1 bg-zinc-900 border border-white/10 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setDockTab("cortex")}
+                  className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    dockTab === "cortex"
+                      ? "bg-indigo-600 text-white"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  Cortex & Bootstrap
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDockTab("bridge")}
+                  className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    dockTab === "bridge"
+                      ? "bg-indigo-600 text-white"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  Kirim Antar Akun
+                </button>
+              </div>
             </div>
 
-            {otherAccounts.length === 0 ? (
-              <div className="p-5 text-xs text-slate-600 space-y-3">
+            {dockTab === "cortex" ? (
+              <div className="p-3.5 space-y-4 flex-1 flex flex-col overflow-y-auto">
+                {/* Memory Budget Summary for Active Tab Account */}
+                <div className="bg-zinc-950/70 border border-white/10 rounded-xl p-3.5">
+                  <MemoryBudgetBar
+                    account={activeAccount}
+                    cortexState={sharedCortex}
+                  />
+                </div>
+
+                {/* Part A: 1-Click Bootstrap Context Handshake Packet */}
+                <div className="bg-zinc-950/70 border border-white/10 rounded-xl p-3.5 space-y-2.5">
+                  <div>
+                    <h3 className="text-xs font-semibold text-zinc-100">
+                      Paket Bootstrap Konteks (muse.ai Baru)
+                    </h3>
+                    <p className="text-[11px] text-zinc-400 mt-0.5 leading-relaxed">
+                      Salin atau unduh ringkasan Global DNA, Kapsul Proyek aktif, dan Episodic Bus untuk ditempel ke chat muse.ai baru.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label htmlFor="bootstrap-objective-input" className="sr-only">
+                      Sasaran tugas saat ini
+                    </label>
+                    <input
+                      id="bootstrap-objective-input"
+                      type="text"
+                      value={bootstrapObjective}
+                      onChange={(e) => setBootstrapObjective(e.target.value)}
+                      placeholder="Sasaran tugas saat ini (opsional)..."
+                      className="w-full px-2.5 py-1.5 text-xs bg-zinc-900 border border-white/10 rounded-lg text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyBootstrapPacket()}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      Salin Paket
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadBootstrapPacket}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-white/10 rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Unduh .md
+                    </button>
+                  </div>
+
+                  {bootstrapNotice && (
+                    <p
+                      role="status"
+                      className="text-[11px] text-emerald-300 font-medium"
+                    >
+                      {bootstrapNotice}
+                    </p>
+                  )}
+                </div>
+
+                {/* Part B: Capture Web Output back into Shared Cortex */}
+                <form
+                  onSubmit={handleCaptureWebSubmit}
+                  className="bg-zinc-950/70 border border-white/10 rounded-xl p-3.5 space-y-2.5"
+                >
+                  <div>
+                    <h3 className="text-xs font-semibold text-zinc-100">
+                      Tangkap Output Web ke Cortex
+                    </h3>
+                    <p className="text-[11px] text-zinc-400 mt-0.5 leading-relaxed">
+                      Tempel hasil arsitektur atau kesimpulan dari halaman muse.ai untuk diekstrak ke Kapsul Proyek atau Episodic Bus.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="capture-target-select"
+                      className="block text-[11px] font-medium text-zinc-300 mb-1"
+                    >
+                      Tujuan Penyimpanan Cortex
+                    </label>
+                    <select
+                      id="capture-target-select"
+                      value={captureTarget}
+                      onChange={(e) => setCaptureTarget(e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs bg-zinc-900 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    >
+                      <option value="episodic_only">
+                        Simpan Cepat ke Episodic Bus (Instan)
+                      </option>
+                      <option value="new">
+                        Ekstrak AI jadi Kapsul Proyek Baru
+                      </option>
+                      {sharedCortex.projectCapsules.map((cap) => (
+                        <option key={cap.id} value={cap.id}>
+                          Ekstrak AI & Perbarui: {cap.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label htmlFor="capture-web-textarea" className="sr-only">
+                      Output dari tab web muse.ai
+                    </label>
+                    <textarea
+                      id="capture-web-textarea"
+                      rows={3}
+                      value={capturedWebText}
+                      onChange={(e) => setCapturedWebText(e.target.value)}
+                      placeholder={`Tempel hasil kerja dari tab ${activeAccount.containerId} di sini...`}
+                      className="w-full px-2.5 py-2 text-xs bg-zinc-900 border border-white/15 rounded-lg text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={capturingBusy || !capturedWebText.trim()}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors disabled:opacity-40 whitespace-nowrap"
+                  >
+                    <Cpu className="w-3.5 h-3.5" />
+                    {capturingBusy
+                      ? "Mengekstrak Pola ke Cortex..."
+                      : "Simpan ke Shared Cortex"}
+                  </button>
+
+                  {captureFeedback && (
+                    <div
+                      role={captureFeedback.ok ? "status" : "alert"}
+                      className={`p-2.5 rounded-lg text-[11px] flex items-start gap-1.5 ${
+                        captureFeedback.ok
+                          ? "bg-emerald-500/15 border border-emerald-500/30 text-emerald-200"
+                          : "bg-rose-500/15 border border-rose-500/30 text-rose-200"
+                      }`}
+                    >
+                      {captureFeedback.ok ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                      ) : (
+                        <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+                      )}
+                      <span>{captureFeedback.message}</span>
+                    </div>
+                  )}
+                </form>
+
+                <div className="pt-1 mt-auto">
+                  <button
+                    type="button"
+                    onClick={onJumpToCortexStudio}
+                    className="w-full px-3 py-2 text-xs font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-white/10 rounded-lg transition-colors"
+                  >
+                    Buka Studio Memori & Pola Proyek ({sharedCortex.projectCapsules.length} Kapsul)
+                  </button>
+                </div>
+              </div>
+            ) : otherAccounts.length === 0 ? (
+              <div className="p-5 text-xs text-zinc-400 space-y-3">
                 <p>
                   Tambahkan minimal 2 akun Muse AI untuk mengirim konteks antar tab secara langsung.
                 </p>
                 <button
                   type="button"
                   onClick={onOpenAddAccountModal}
-                  className="px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
+                  className="px-3 py-1.5 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg"
                 >
                   Tambah Akun Kedua
                 </button>
@@ -534,12 +841,12 @@ export function MuseBrowserView({
               <div className="p-3.5 space-y-4 flex-1 flex flex-col overflow-y-auto">
                 <form
                   onSubmit={handleQuickBridgeSubmit}
-                  className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-3"
+                  className="bg-zinc-950/70 border border-white/10 rounded-xl p-3.5 space-y-3"
                 >
                   <div>
                     <label
                       htmlFor="quick-bridge-target"
-                      className="block text-xs font-medium text-slate-700 mb-1"
+                      className="block text-xs font-medium text-zinc-300 mb-1"
                     >
                       Teruskan ke Akun Muse Tujuan
                     </label>
@@ -547,7 +854,7 @@ export function MuseBrowserView({
                       id="quick-bridge-target"
                       value={selectedTargetAccount?.id ?? ""}
                       onChange={(e) => setTargetAccountId(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      className="w-full px-2.5 py-1.5 text-xs bg-zinc-900 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     >
                       {otherAccounts.map((acc) => (
                         <option key={acc.id} value={acc.id}>
@@ -560,7 +867,7 @@ export function MuseBrowserView({
                   <div>
                     <label
                       htmlFor="quick-bridge-note"
-                      className="block text-xs font-medium text-slate-700 mb-1"
+                      className="block text-xs font-medium text-zinc-300 mb-1"
                     >
                       Pesan / Hasil dari Tab Ini
                     </label>
@@ -570,16 +877,16 @@ export function MuseBrowserView({
                       value={quickNote}
                       onChange={(e) => setQuickNote(e.target.value)}
                       placeholder={`Tempel hasil atau instruksi dari ${activeAccount.handle} untuk dikirim ke ${selectedTargetAccount?.handle ?? "akun lain"}...`}
-                      className="w-full px-2.5 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      className="w-full px-2.5 py-2 text-xs bg-zinc-900 border border-white/15 rounded-lg text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     />
                   </div>
 
-                  <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                  <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={autoTriggerReply}
                       onChange={(e) => setAutoTriggerReply(e.target.checked)}
-                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                      className="rounded border-white/20 bg-zinc-900 text-indigo-500 focus:ring-indigo-500"
                     />
                     <span>Minta akun tujuan langsung mengolah pesan</span>
                   </label>
@@ -587,7 +894,7 @@ export function MuseBrowserView({
                   <button
                     type="submit"
                     disabled={targetLoading || !quickNote.trim()}
-                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors disabled:opacity-45"
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors disabled:opacity-45"
                   >
                     <Send className="w-3.5 h-3.5" />
                     {targetLoading
@@ -598,21 +905,20 @@ export function MuseBrowserView({
                   {quickBridgeSentMsg && (
                     <div
                       role="status"
-                      className="text-[11px] text-emerald-700 font-medium"
+                      className="text-[11px] text-emerald-300 font-medium"
                     >
                       {quickBridgeSentMsg}
                     </div>
                   )}
                 </form>
 
-                {/* Recent Messages of Target Account */}
                 {selectedTargetAccount && (
-                  <div className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-2.5 flex-1">
+                  <div className="bg-zinc-950/70 border border-white/10 rounded-xl p-3.5 space-y-2.5 flex-1">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-slate-800">
+                      <span className="text-xs font-semibold text-zinc-200">
                         Respons {selectedTargetAccount.name}
                       </span>
-                      <span className="text-[11px] font-mono text-slate-500">
+                      <span className="text-[11px] font-mono text-zinc-400">
                         {selectedTargetAccount.containerId}
                       </span>
                     </div>
@@ -620,10 +926,10 @@ export function MuseBrowserView({
                       {selectedTargetAccount.messages.slice(-3).map((m) => (
                         <div
                           key={m.id}
-                          className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 text-xs text-slate-700 space-y-1"
+                          className="p-2.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-300 space-y-1"
                         >
-                          <div className="flex items-center justify-between text-[11px] text-slate-500">
-                            <span className="font-semibold text-slate-800">
+                          <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                            <span className="font-semibold text-zinc-200">
                               {m.senderLabel}
                             </span>
                             <span className="font-mono tabular-nums">
@@ -643,7 +949,7 @@ export function MuseBrowserView({
                   <button
                     type="button"
                     onClick={onJumpToFullBridge}
-                    className="w-full px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg transition-colors"
+                    className="w-full px-3 py-2 text-xs font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-white/10 rounded-lg transition-colors"
                   >
                     Buka Ruang Penuh Muse Chat ({bridges.length} Kanal)
                   </button>

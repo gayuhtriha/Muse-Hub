@@ -4,17 +4,22 @@
  */
 
 import { useCallback, useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import {
   ArrowRightLeft,
   CheckCircle2,
+  Cpu,
   FileText,
   Globe,
   LayoutGrid,
   Menu,
   NotebookPen,
+  PanelLeftClose,
+  PanelLeftOpen,
   PauseCircle,
   Plus,
   RotateCcw,
+  Search,
   Users,
   X,
 } from "lucide-react";
@@ -22,6 +27,7 @@ import {
   INITIAL_BRIDGE_CHANNELS,
   INITIAL_MUSE_ACCOUNTS,
   INITIAL_OPERATOR_NOTES,
+  INITIAL_SHARED_CORTEX,
 } from "./data/seedWorkspace";
 import type {
   BridgeChannel,
@@ -60,19 +66,45 @@ import {
   toggleNotePin,
   validateWorkspaceBackupPayload,
 } from "./utils/operatorNotesLogic";
+import type {
+  DistilledPatternPayload,
+  NewProjectCapsuleInput,
+  ProjectCapsule,
+  SharedCortexState,
+} from "./utils/sharedCortexLogic";
+import {
+  ACCENT_COLOR_OPTIONS,
+  appendEpisodicEntry,
+  clampGlobalDna,
+  composeEffectiveAgentMemory,
+  createProjectCapsule,
+  isValidSharedCortexState,
+  mergeDistilledPatternIntoCapsule,
+  normalizeAccentColor,
+  promoteNoteToCapsule,
+} from "./utils/sharedCortexLogic";
 import { MuseBrowserView } from "./components/MuseBrowserView";
 import { MultiSessionWorkspace } from "./components/MultiSessionWorkspace";
 import { MuseChatBridgeView } from "./components/MuseChatBridgeView";
+import { SharedCortexView } from "./components/SharedCortexView";
 import { OperatorNotesView } from "./components/OperatorNotesView";
 import { QuickScratchpadDrawer } from "./components/QuickScratchpadDrawer";
 import { AccountManagerView } from "./components/AccountManagerView";
 import { AccountFormModal } from "./components/AccountFormModal";
 import { AccountAvatar } from "./components/AccountAvatar";
+import { CommandPaletteModal } from "./components/CommandPaletteModal";
 
-type ActiveSection = "browser" | "workspace" | "bridge" | "notes" | "accounts";
+type ActiveSection =
+  | "browser"
+  | "workspace"
+  | "bridge"
+  | "cortex"
+  | "notes"
+  | "accounts";
 
-const STORAGE_KEY = "musehub_workspace_state_v4";
-const LEGACY_STORAGE_KEY = "musehub_workspace_state_v3";
+const STORAGE_KEY = "musehub_workspace_state_v5";
+const LEGACY_STORAGE_KEY_V4 = "musehub_workspace_state_v4";
+const LEGACY_STORAGE_KEY_V3 = "musehub_workspace_state_v3";
 
 function buildInitialBrowserTabs(accounts: MuseAccount[]): BrowserTabState[] {
   return accounts
@@ -80,6 +112,23 @@ function buildInitialBrowserTabs(accounts: MuseAccount[]): BrowserTabState[] {
     .map((acc) =>
       createDefaultBrowserTab(acc.id, acc.portalUrl || "https://muse.ai/")
     );
+}
+
+function hydrateAccountsWithCortexDefaults(
+  rawAccounts: MuseAccount[],
+  cortex: SharedCortexState
+): MuseAccount[] {
+  const defaultCapsuleIds = cortex.projectCapsules.map((c) => c.id);
+  return rawAccounts.map((acc, idx) => ({
+    ...acc,
+    accentColor: acc.accentColor
+      ? normalizeAccentColor(acc.accentColor)
+      : ACCENT_COLOR_OPTIONS[idx % ACCENT_COLOR_OPTIONS.length].key,
+    inheritGlobalDna: acc.inheritGlobalDna !== false,
+    subscribedCapsuleIds: Array.isArray(acc.subscribedCapsuleIds)
+      ? acc.subscribedCapsuleIds
+      : defaultCapsuleIds,
+  }));
 }
 
 interface PersistedWorkspaceState {
@@ -90,16 +139,29 @@ interface PersistedWorkspaceState {
   browserTabs: BrowserTabState[];
   activeTabAccountId: string;
   operatorNotes: OperatorNote[];
+  sharedCortex: SharedCortexState;
 }
 
 function loadInitialState(): PersistedWorkspaceState {
   try {
     const raw =
       window.localStorage.getItem(STORAGE_KEY) ??
-      window.localStorage.getItem(LEGACY_STORAGE_KEY);
+      window.localStorage.getItem(LEGACY_STORAGE_KEY_V4) ??
+      window.localStorage.getItem(LEGACY_STORAGE_KEY_V3);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<PersistedWorkspaceState>;
       if (Array.isArray(parsed.accounts) && Array.isArray(parsed.bridges)) {
+        const loadedCortex: SharedCortexState = isValidSharedCortexState(
+          parsed.sharedCortex
+        )
+          ? parsed.sharedCortex
+          : INITIAL_SHARED_CORTEX;
+
+        const hydratedAccounts = hydrateAccountsWithCortexDefaults(
+          parsed.accounts,
+          loadedCortex
+        );
+
         const tabs =
           Array.isArray(parsed.browserTabs) && parsed.browserTabs.length > 0
             ? parsed.browserTabs.map((t) => ({
@@ -108,14 +170,15 @@ function loadInitialState(): PersistedWorkspaceState {
                 reloadNonce:
                   typeof t.reloadNonce === "number" ? t.reloadNonce : 0,
               }))
-            : buildInitialBrowserTabs(parsed.accounts);
+            : buildInitialBrowserTabs(hydratedAccounts);
+
         const loadedNotes =
           Array.isArray(parsed.operatorNotes) && parsed.operatorNotes.length > 0
             ? parsed.operatorNotes
             : INITIAL_OPERATOR_NOTES;
 
         return {
-          accounts: parsed.accounts,
+          accounts: hydratedAccounts,
           bridges: parsed.bridges,
           layoutMode:
             parsed.layoutMode === 1 ||
@@ -127,14 +190,15 @@ function loadInitialState(): PersistedWorkspaceState {
             Array.isArray(parsed.paneAccountIds) &&
             parsed.paneAccountIds.length > 0
               ? parsed.paneAccountIds
-              : INITIAL_MUSE_ACCOUNTS.map((a) => a.id),
+              : hydratedAccounts.map((a) => a.id),
           browserTabs: tabs,
           activeTabAccountId:
             parsed.activeTabAccountId ||
             tabs[0]?.accountId ||
-            parsed.accounts[0]?.id ||
+            hydratedAccounts[0]?.id ||
             "",
           operatorNotes: loadedNotes,
+          sharedCortex: loadedCortex,
         };
       }
     }
@@ -151,6 +215,7 @@ function loadInitialState(): PersistedWorkspaceState {
     browserTabs: seedTabs,
     activeTabAccountId: seedTabs[0]?.accountId ?? "",
     operatorNotes: INITIAL_OPERATOR_NOTES,
+    sharedCortex: INITIAL_SHARED_CORTEX,
   };
 }
 
@@ -161,6 +226,7 @@ function getInitialSectionFromUrl(): ActiveSection {
     if (
       v === "browser" ||
       v === "bridge" ||
+      v === "cortex" ||
       v === "notes" ||
       v === "accounts" ||
       v === "workspace"
@@ -180,6 +246,9 @@ export default function App() {
   );
   const [accounts, setAccounts] = useState<MuseAccount[]>(initial.accounts);
   const [bridges, setBridges] = useState<BridgeChannel[]>(initial.bridges);
+  const [sharedCortex, setSharedCortex] = useState<SharedCortexState>(
+    initial.sharedCortex
+  );
   const [layoutMode, setLayoutMode] = useState<WorkspaceLayoutMode>(
     initial.layoutMode
   );
@@ -193,7 +262,7 @@ export default function App() {
     initial.activeTabAccountId
   );
 
-  // Standalone Personal Notes & Idea Board (100% isolated from Muse AI context)
+  // Standalone Personal Notes & Idea Board (100% isolated from automatic Muse AI calls)
   const [operatorNotes, setOperatorNotes] = useState<OperatorNote[]>(
     initial.operatorNotes
   );
@@ -205,11 +274,15 @@ export default function App() {
   const [selectedBridgeId, setSelectedBridgeId] = useState<string>(
     initial.bridges[0]?.id ?? ""
   );
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
 
   // Account Modal state
   const [accountModalOpen, setAccountModalOpen] = useState(false);
-  const [editingAccount, setEditingAccount] = useState<MuseAccount | null>(null);
+  const [editingAccount, setEditingAccount] = useState<MuseAccount | null>(
+    null
+  );
 
   // Async states per isolated account container & bridge
   const [loadingByAccount, setLoadingByAccount] = useState<
@@ -233,6 +306,7 @@ export default function App() {
         browserTabs,
         activeTabAccountId,
         operatorNotes,
+        sharedCortex,
       };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
@@ -246,11 +320,24 @@ export default function App() {
     browserTabs,
     activeTabAccountId,
     operatorNotes,
+    sharedCortex,
   ]);
+
+  // Global Ctrl+K / Cmd+K Command Palette Shortcut
+  useEffect(() => {
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", handleGlobalKeyDown);
+    return () => window.removeEventListener("keydown", handleGlobalKeyDown);
+  }, []);
 
   const nowTime = () => formatTimeShort(new Date().toISOString());
 
-  // --- Isolated Session AI Call (Includes CSRF Header Verification) ---
+  // --- Isolated Session AI Call (Uses composeEffectiveAgentMemory <= 5,700 chars + CSRF Header) ---
   const requestIsolatedAccountReply = async (
     targetAccount: MuseAccount,
     currentHistory: SessionMessage[],
@@ -260,6 +347,11 @@ export default function App() {
     setErrorByAccount((prev) => ({ ...prev, [targetAccount.id]: null }));
 
     try {
+      const effectiveMemory = composeEffectiveAgentMemory(
+        targetAccount,
+        sharedCortex
+      );
+
       const response = await fetch("/api/muse/session-reply", {
         method: "POST",
         headers: {
@@ -273,7 +365,7 @@ export default function App() {
             handle: targetAccount.handle,
             role: targetAccount.role,
             systemPrompt: targetAccount.systemPrompt,
-            memoryContext: targetAccount.memoryContext,
+            memoryContext: effectiveMemory,
           },
           history: currentHistory.map((m) => ({
             senderLabel: m.senderLabel,
@@ -345,6 +437,8 @@ export default function App() {
     autoReplyOnTarget: boolean
   ) => {
     const timestamp = nowTime();
+    const fromAcc = accounts.find((a) => a.id === fromAccountId);
+    const toAcc = accounts.find((a) => a.id === toAccountId);
     const { accounts: updatedAccounts, transferredMessage } =
       forwardMessageBetweenAccounts(
         accounts,
@@ -356,6 +450,20 @@ export default function App() {
       );
 
     setAccounts(updatedAccounts);
+
+    if (fromAcc && toAcc && transferredMessage) {
+      setSharedCortex((prev) => ({
+        ...prev,
+        episodicBus: appendEpisodicEntry(prev.episodicBus, {
+          containerId: fromAcc.containerId,
+          accountName: fromAcc.name,
+          decisionSummary: `Estafet ke ${toAcc.containerId} (${toAcc.handle}): ${(
+            note.trim() || transferredMessage.content
+          ).slice(0, 160)}`,
+          timestamp,
+        }),
+      }));
+    }
 
     setPaneAccountIds((prev) => {
       if (prev.slice(0, layoutMode).includes(toAccountId)) return prev;
@@ -408,6 +516,19 @@ export default function App() {
       )
     );
 
+    setSharedCortex((prev) => ({
+      ...prev,
+      episodicBus: appendEpisodicEntry(prev.episodicBus, {
+        containerId: fromAcc.containerId,
+        accountName: fromAcc.name,
+        decisionSummary: `Kiriman Tab Web ke ${toAcc.containerId} (${toAcc.handle}): ${noteText.slice(
+          0,
+          160
+        )}`,
+        timestamp: ts,
+      }),
+    }));
+
     if (autoReply && toAcc.status === "active") {
       await requestIsolatedAccountReply(
         toAcc,
@@ -417,7 +538,7 @@ export default function App() {
     }
   };
 
-  // --- Muse Chat Bridge Execution ---
+  // --- Muse Chat Bridge Execution (Uses composeEffectiveAgentMemory + Episodic Bus Sync) ---
   const executeSingleBridgeTurn = async (
     bridge: BridgeChannel,
     speakerAccount: MuseAccount,
@@ -433,6 +554,11 @@ export default function App() {
       .map((id) => accounts.find((a) => a.id === id))
       .filter((a): a is MuseAccount => Boolean(a));
 
+    const speakerEffectiveMemory = composeEffectiveAgentMemory(
+      speakerAccount,
+      sharedCortex
+    );
+
     const response = await fetch("/api/muse/bridge-turn", {
       method: "POST",
       headers: {
@@ -446,7 +572,7 @@ export default function App() {
           handle: speakerAccount.handle,
           role: speakerAccount.role,
           systemPrompt: speakerAccount.systemPrompt,
-          memoryContext: speakerAccount.memoryContext,
+          memoryContext: speakerEffectiveMemory,
         },
         partnerAccounts: partnerAccounts.map((p) => ({
           id: p.id,
@@ -454,7 +580,7 @@ export default function App() {
           handle: p.handle,
           role: p.role,
           systemPrompt: p.systemPrompt,
-          memoryContext: p.memoryContext,
+          memoryContext: composeEffectiveAgentMemory(p, sharedCortex),
         })),
         bridgeTopic: bridge.topic,
         threadMessages: currentMessages.map((m) => ({
@@ -513,6 +639,17 @@ export default function App() {
           };
         })
       );
+
+      setSharedCortex((prev) => ({
+        ...prev,
+        episodicBus: appendEpisodicEntry(prev.episodicBus, {
+          containerId: speakerAccount.containerId,
+          accountName: speakerAccount.name,
+          projectId: (speakerAccount.subscribedCapsuleIds ?? [])[0],
+          decisionSummary: `[${bridge.name}] ${data.reply!.slice(0, 180)}`,
+          timestamp: turnTime,
+        }),
+      }));
     }
 
     return newBridgeMsg;
@@ -655,7 +792,359 @@ export default function App() {
     }
   };
 
-  // --- Account CRUD Handlers (Collision-Free Container Allocation) ---
+  // --- Shared Engineering Cortex Distillation & Management Handlers ---
+  const distillTextToCortex = async (
+    rawTranscript: string,
+    sourceContainerId: string,
+    sourceAccountName: string,
+    sourceAccountId: string | undefined,
+    targetCapsuleId: string | "new" | "episodic_only",
+    contextHint: string
+  ): Promise<{ ok: boolean; message: string }> => {
+    const trimmed = rawTranscript.trim().slice(0, 5900);
+    if (trimmed.length < 10) {
+      return {
+        ok: false,
+        message: "Transkrip terlalu pendek untuk diekstrak menjadi pola proyek.",
+      };
+    }
+
+    const ts = nowTime();
+
+    if (targetCapsuleId === "episodic_only") {
+      setSharedCortex((prev) => ({
+        ...prev,
+        episodicBus: appendEpisodicEntry(prev.episodicBus, {
+          containerId: sourceContainerId,
+          accountName: sourceAccountName,
+          decisionSummary: trimmed.replace(/\s+/g, " ").slice(0, 220),
+          timestamp: ts,
+        }),
+      }));
+      return {
+        ok: true,
+        message: `Ringkasan dari ${sourceContainerId} tercatat di Episodic Bus lintas akun.`,
+      };
+    }
+
+    try {
+      const response = await fetch("/api/muse/distill-pattern", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "MuseHub",
+        },
+        body: JSON.stringify({
+          transcript: trimmed,
+          sourceContainerId,
+          projectHint: contextHint,
+        }),
+      });
+
+      const data = (await response.json()) as {
+        distilled?: DistilledPatternPayload;
+        error?: string;
+      };
+
+      if (!response.ok || !data.distilled) {
+        throw new Error(
+          data.error || "Gagal mengekstrak pola teknis ke Shared Cortex."
+        );
+      }
+
+      const distilled = data.distilled;
+
+      if (targetCapsuleId === "new") {
+        const createdCap = createProjectCapsule(
+          {
+            name: distilled.suggestedName?.trim() || `Kapsul ${contextHint}`,
+            accentColor: "cyan",
+            summary: distilled.summary,
+            architecturePatterns: distilled.architecturePatterns,
+            workflowRules: distilled.workflowRules,
+            lessonsLearned: distilled.lessonsLearned,
+            sourceContainerIds: [sourceContainerId],
+          },
+          ts
+        );
+
+        setSharedCortex((prev) => ({
+          ...prev,
+          projectCapsules: [createdCap, ...prev.projectCapsules],
+          episodicBus: appendEpisodicEntry(prev.episodicBus, {
+            containerId: sourceContainerId,
+            accountName: sourceAccountName,
+            projectId: createdCap.id,
+            decisionSummary: `Membuat kapsul baru "${createdCap.name}": ${createdCap.summary}`,
+            timestamp: ts,
+          }),
+        }));
+
+        if (sourceAccountId) {
+          setAccounts((prev) =>
+            prev.map((a) =>
+              a.id === sourceAccountId
+                ? {
+                    ...a,
+                    subscribedCapsuleIds: Array.from(
+                      new Set([...(a.subscribedCapsuleIds ?? []), createdCap.id])
+                    ),
+                  }
+                : a
+            )
+          );
+        }
+
+        return {
+          ok: true,
+          message: `Kapsul proyek baru "${createdCap.name}" berhasil diekstrak ke Shared Cortex.`,
+        };
+      }
+
+      const existingTarget = sharedCortex.projectCapsules.find(
+        (c) => c.id === targetCapsuleId
+      );
+      if (!existingTarget) {
+        return { ok: false, message: "Kapsul proyek tujuan tidak ditemukan." };
+      }
+
+      setSharedCortex((prev) => ({
+        ...prev,
+        projectCapsules: prev.projectCapsules.map((c) =>
+          c.id === targetCapsuleId
+            ? mergeDistilledPatternIntoCapsule(
+                c,
+                distilled,
+                sourceContainerId,
+                ts
+              )
+            : c
+        ),
+        episodicBus: appendEpisodicEntry(prev.episodicBus, {
+          containerId: sourceContainerId,
+          accountName: sourceAccountName,
+          projectId: targetCapsuleId,
+          decisionSummary: `Memperbarui kapsul "${existingTarget.name}": ${distilled.summary.slice(
+            0,
+            160
+          )}`,
+          timestamp: ts,
+        }),
+      }));
+
+      return {
+        ok: true,
+        message: `Pola dari ${sourceContainerId} berhasil digabungkan ke kapsul "${existingTarget.name}".`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? err.message
+            : "Terjadi kesalahan saat mengekstrak pola ke Cortex.",
+      };
+    }
+  };
+
+  const handleCaptureWebOutputToCortex = async (
+    sourceAccountId: string,
+    rawWebText: string,
+    targetCapsuleId: string | "new" | "episodic_only"
+  ): Promise<{ ok: boolean; message: string }> => {
+    const acc = accounts.find((a) => a.id === sourceAccountId);
+    if (!acc) {
+      return { ok: false, message: "Akun sumber tidak ditemukan." };
+    }
+    return distillTextToCortex(
+      rawWebText,
+      acc.containerId,
+      acc.name,
+      acc.id,
+      targetCapsuleId,
+      `Tab Web ${acc.name} (${acc.role})`
+    );
+  };
+
+  const handleDistillSessionToCortex = async (
+    accountId: string,
+    targetCapsuleId: string | "new" | "episodic_only"
+  ): Promise<{ ok: boolean; message: string }> => {
+    const acc = accounts.find((a) => a.id === accountId);
+    if (!acc || acc.messages.length === 0) {
+      return {
+        ok: false,
+        message: "Belum ada riwayat percakapan pada sesi ini.",
+      };
+    }
+    const transcript = acc.messages
+      .slice(-14)
+      .map((m) => `[${m.senderLabel}]: ${m.content}`)
+      .join("\n\n");
+    return distillTextToCortex(
+      transcript,
+      acc.containerId,
+      acc.name,
+      acc.id,
+      targetCapsuleId,
+      `Sesi ${acc.name} (${acc.role})`
+    );
+  };
+
+  const handleDistillBridgeToCortex = async (
+    bridgeId: string,
+    targetCapsuleId: string | "new" | "episodic_only"
+  ): Promise<{ ok: boolean; message: string }> => {
+    const bridge = bridges.find((b) => b.id === bridgeId);
+    if (!bridge || bridge.messages.length === 0) {
+      return {
+        ok: false,
+        message: "Belum ada diskusi pada kanal Muse Chat Bridge ini.",
+      };
+    }
+    const firstParticipant = accounts.find(
+      (a) => a.id === bridge.participantIds[0]
+    );
+    const transcript = [
+      `Topik Kanal: ${bridge.name} — ${bridge.topic}`,
+      ...bridge.messages
+        .slice(-14)
+        .map((m) => `[${m.senderName} ${m.senderHandle}]: ${m.content}`),
+    ].join("\n\n");
+
+    return distillTextToCortex(
+      transcript,
+      firstParticipant?.containerId || "CTR-01",
+      firstParticipant?.name || bridge.name,
+      firstParticipant?.id,
+      targetCapsuleId,
+      bridge.name
+    );
+  };
+
+  const handleSaveGlobalDna = (nextDna: string) => {
+    setSharedCortex((prev) => ({
+      ...prev,
+      globalEngineeringDna: clampGlobalDna(nextDna),
+    }));
+  };
+
+  const handleCreateCapsule = (
+    input: NewProjectCapsuleInput,
+    subscribeAccountIds: string[]
+  ) => {
+    const ts = nowTime();
+    const created = createProjectCapsule(input, ts);
+    setSharedCortex((prev) => ({
+      ...prev,
+      projectCapsules: [created, ...prev.projectCapsules],
+    }));
+    if (subscribeAccountIds.length > 0) {
+      setAccounts((prev) =>
+        prev.map((acc) =>
+          subscribeAccountIds.includes(acc.id)
+            ? {
+                ...acc,
+                subscribedCapsuleIds: Array.from(
+                  new Set([...(acc.subscribedCapsuleIds ?? []), created.id])
+                ),
+              }
+            : acc
+        )
+      );
+    }
+  };
+
+  const handleUpdateCapsule = (
+    capsuleId: string,
+    updated: Partial<ProjectCapsule>
+  ) => {
+    const ts = nowTime();
+    setSharedCortex((prev) => ({
+      ...prev,
+      projectCapsules: prev.projectCapsules.map((c) =>
+        c.id === capsuleId ? { ...c, ...updated, updatedAt: ts } : c
+      ),
+    }));
+  };
+
+  const handleDeleteCapsule = (capsuleId: string) => {
+    setSharedCortex((prev) => ({
+      ...prev,
+      projectCapsules: prev.projectCapsules.filter((c) => c.id !== capsuleId),
+    }));
+    setAccounts((prev) =>
+      prev.map((acc) => ({
+        ...acc,
+        subscribedCapsuleIds: (acc.subscribedCapsuleIds ?? []).filter(
+          (id) => id !== capsuleId
+        ),
+      }))
+    );
+  };
+
+  const handleToggleAccountCapsuleSubscription = (
+    accountId: string,
+    capsuleId: string
+  ) => {
+    setAccounts((prev) =>
+      prev.map((acc) => {
+        if (acc.id !== accountId) return acc;
+        const current = acc.subscribedCapsuleIds ?? [];
+        const next = current.includes(capsuleId)
+          ? current.filter((id) => id !== capsuleId)
+          : [...current, capsuleId];
+        return { ...acc, subscribedCapsuleIds: next };
+      })
+    );
+  };
+
+  const handleToggleAccountGlobalDna = (accountId: string) => {
+    setAccounts((prev) =>
+      prev.map((acc) =>
+        acc.id === accountId
+          ? { ...acc, inheritGlobalDna: acc.inheritGlobalDna === false }
+          : acc
+      )
+    );
+  };
+
+  const handleAppendManualEpisodicEntry = (
+    accountId: string,
+    projectId: string | undefined,
+    decisionSummary: string
+  ) => {
+    const acc = accounts.find((a) => a.id === accountId);
+    const ts = nowTime();
+    setSharedCortex((prev) => ({
+      ...prev,
+      episodicBus: appendEpisodicEntry(prev.episodicBus, {
+        containerId: acc?.containerId || "CTR-00",
+        accountName: acc?.name || "Operator",
+        projectId,
+        decisionSummary,
+        timestamp: ts,
+      }),
+    }));
+  };
+
+  const handlePromoteNoteToCapsule = (
+    capsuleId: string,
+    noteTitle: string,
+    noteContent: string
+  ) => {
+    const ts = nowTime();
+    setSharedCortex((prev) => ({
+      ...prev,
+      projectCapsules: prev.projectCapsules.map((cap) =>
+        cap.id === capsuleId
+          ? promoteNoteToCapsule(cap, noteTitle, noteContent, ts)
+          : cap
+      ),
+    }));
+  };
+
+  // --- Account CRUD Handlers (Collision-Free Container Allocation + Cortex Inheritance) ---
   const handleSubmitAccountForm = (
     input: NewAccountInput,
     editingId?: string
@@ -663,6 +1152,11 @@ export default function App() {
     const cleanHandle = normalizeHandle(input.handle);
     const ts = nowTime();
     const cleanPortalUrl = input.portalUrl?.trim() || "https://muse.ai/";
+    const cleanAccent = normalizeAccentColor(input.accentColor);
+    const inheritDna = input.inheritGlobalDna !== false;
+    const subscribedIds = Array.isArray(input.subscribedCapsuleIds)
+      ? input.subscribedCapsuleIds
+      : sharedCortex.projectCapsules.map((c) => c.id);
 
     if (editingId) {
       setAccounts((prev) =>
@@ -675,6 +1169,9 @@ export default function App() {
                 email: input.email.trim(),
                 role: input.role.trim(),
                 portalUrl: cleanPortalUrl,
+                accentColor: cleanAccent,
+                inheritGlobalDna: inheritDna,
+                subscribedCapsuleIds: subscribedIds,
                 systemPrompt: input.systemPrompt.trim(),
                 memoryContext: input.memoryContext?.trim() ?? "",
                 lastActiveAt: ts,
@@ -692,12 +1189,15 @@ export default function App() {
         email: input.email.trim(),
         role: input.role.trim(),
         portalUrl: cleanPortalUrl,
+        accentColor: cleanAccent,
+        inheritGlobalDna: inheritDna,
+        subscribedCapsuleIds: subscribedIds,
         status: "active",
         systemPrompt: input.systemPrompt.trim(),
         memoryContext: input.memoryContext?.trim() ?? "",
         quickPrompts: [
-          `Perkenalkan fokus kerja ${cleanHandle}`,
-          "Susun ringkasan prioritas hari ini",
+          `Perkenalkan fokus kerja ${cleanHandle} sesuai pola proyek`,
+          "Susun langkah eksekusi berdasarkan arsitektur kapsul aktif",
         ],
         lastActiveAt: ts,
         messages: [
@@ -705,7 +1205,7 @@ export default function App() {
             id: `m-init-${Date.now()}`,
             senderRole: "assistant",
             senderLabel: input.name.trim(),
-            content: `Kontainer sesi ${uniqueContainerId} untuk ${input.name.trim()} (${cleanHandle}) telah aktif dan siap digunakan di ${cleanPortalUrl}.`,
+            content: `Kontainer sesi ${uniqueContainerId} untuk ${input.name.trim()} (${cleanHandle}) telah aktif di ${cleanPortalUrl} dengan warisan ${subscribedIds.length} kapsul proyek${inheritDna ? " + Global Engineering DNA" : ""}.`,
             timestamp: ts,
           },
         ],
@@ -771,30 +1271,38 @@ export default function App() {
     );
   };
 
-  const handleOpenAccountInWorkspace = (accountId: string) => {
+  const handleJumpToBrowserAccount = (accountId: string) => {
     const targetAcc = accounts.find((a) => a.id === accountId);
-    if (activeSection === "browser") {
-      setBrowserTabs((prev) => {
-        if (prev.some((t) => t.accountId === accountId)) return prev;
-        return [
-          ...prev,
-          createDefaultBrowserTab(
-            accountId,
-            targetAcc?.portalUrl || "https://muse.ai/"
-          ),
-        ];
-      });
-      setActiveTabAccountId(accountId);
-      setMobileDrawerOpen(false);
-      return;
-    }
+    setBrowserTabs((prev) => {
+      if (prev.some((t) => t.accountId === accountId)) return prev;
+      return [
+        ...prev,
+        createDefaultBrowserTab(
+          accountId,
+          targetAcc?.portalUrl || "https://muse.ai/"
+        ),
+      ];
+    });
+    setActiveTabAccountId(accountId);
+    setActiveSection("browser");
+    setMobileDrawerOpen(false);
+  };
 
+  const handleJumpToWorkspaceAccount = (accountId: string) => {
     setPaneAccountIds((prev) => {
       const without = prev.filter((id) => id !== accountId);
       return [accountId, ...without];
     });
     setActiveSection("workspace");
     setMobileDrawerOpen(false);
+  };
+
+  const handleSidebarSelectAccount = (accountId: string) => {
+    if (activeSection === "browser") {
+      handleJumpToBrowserAccount(accountId);
+      return;
+    }
+    handleJumpToWorkspaceAccount(accountId);
   };
 
   // --- Multi-Tab Web Browser Handlers ---
@@ -859,7 +1367,7 @@ export default function App() {
     [accounts]
   );
 
-  // --- Standalone Personal Notes Handlers (Isolated from Muse AI Context) ---
+  // --- Standalone Personal Notes Handlers (Isolated from Automatic Muse AI Context) ---
   const handleCreateOperatorNote = (input: NewNoteInput) => {
     const ts = nowTime();
     const created = createOperatorNote(input, ts);
@@ -887,7 +1395,7 @@ export default function App() {
     });
   };
 
-  // --- Workspace Backup Export & Validated Import ---
+  // --- Workspace Backup Export & Validated v5 Import ---
   const handleExportWorkspaceJson = () => {
     const snapshot: PersistedWorkspaceState = {
       accounts,
@@ -897,6 +1405,7 @@ export default function App() {
       browserTabs,
       activeTabAccountId,
       operatorNotes,
+      sharedCortex,
     };
     const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
       type: "application/json;charset=utf-8",
@@ -904,7 +1413,7 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = "cadangan-musehub-studio.json";
+    link.download = "cadangan-musehub-studio-v5.json";
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -919,11 +1428,18 @@ export default function App() {
         return check.error;
       }
       const validData = parsed as Partial<PersistedWorkspaceState>;
-      const nextAccounts = validData.accounts ?? INITIAL_MUSE_ACCOUNTS;
+      const nextCortex = isValidSharedCortexState(validData.sharedCortex)
+        ? validData.sharedCortex
+        : sharedCortex;
+      const nextAccounts = hydrateAccountsWithCortexDefaults(
+        validData.accounts ?? INITIAL_MUSE_ACCOUNTS,
+        nextCortex
+      );
       const nextBridges = validData.bridges ?? [];
       const nextNotes = validData.operatorNotes ?? operatorNotes;
       const nextTabs = buildInitialBrowserTabs(nextAccounts);
 
+      setSharedCortex(nextCortex);
       setAccounts(nextAccounts);
       setBridges(nextBridges);
       setOperatorNotes(nextNotes);
@@ -965,6 +1481,7 @@ export default function App() {
     const seedTabs = buildInitialBrowserTabs(INITIAL_MUSE_ACCOUNTS);
     setAccounts(INITIAL_MUSE_ACCOUNTS);
     setBridges(INITIAL_BRIDGE_CHANNELS);
+    setSharedCortex(INITIAL_SHARED_CORTEX);
     setLayoutMode(2);
     setPaneAccountIds(INITIAL_MUSE_ACCOUNTS.map((a) => a.id));
     setBrowserTabs(seedTabs);
@@ -982,187 +1499,182 @@ export default function App() {
         ? "Ruang Kerja Multi-Sesi"
         : activeSection === "bridge"
           ? "Muse Chat Bridge"
-          : activeSection === "notes"
-            ? "Catatan & Ide Pribadi"
-            : "Manajer Kontainer Akun";
+          : activeSection === "cortex"
+            ? "Memori & Pola Proyek"
+            : activeSection === "notes"
+              ? "Catatan & Ide Pribadi"
+              : "Manajer Kontainer Akun";
 
-  const sidebarContent = (
-    <div className="flex flex-col h-full bg-white border-r border-slate-200">
-      {/* Brand Wordmark */}
-      <div className="h-14 px-5 border-b border-slate-200 flex items-center justify-between">
-        <a
-          href="#top"
-          onClick={(e) => {
-            e.preventDefault();
-            setActiveSection("browser");
-            setMobileDrawerOpen(false);
-          }}
-          className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+  const renderSidebarContent = (collapsed: boolean) => (
+    <div className="flex flex-col h-full bg-zinc-950 border-r border-white/10">
+      {/* Brand Wordmark + Collapse Toggle */}
+      <div
+        className={`h-14 border-b border-white/10 flex items-center ${
+          collapsed ? "justify-center px-2" : "justify-between px-4"
+        }`}
+      >
+        {!collapsed && (
+          <a
+            href="#top"
+            onClick={(e) => {
+              e.preventDefault();
+              setActiveSection("browser");
+              setMobileDrawerOpen(false);
+            }}
+            className="text-base font-bold tracking-tight text-zinc-100 whitespace-nowrap shrink-0"
+          >
+            MuseHub Studio
+          </a>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setSidebarCollapsed((prev) => !prev)}
+          aria-label={
+            collapsed
+              ? "Perluas bilah navigasi samping"
+              : "Lipat bilah navigasi samping"
+          }
+          title={collapsed ? "Perluas Smart Rail" : "Lipat Smart Rail"}
+          className="hidden lg:inline-flex p-1.5 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900 rounded-lg transition-colors"
         >
-          MuseHub Studio
-        </a>
+          {collapsed ? (
+            <PanelLeftOpen className="w-4 h-4" />
+          ) : (
+            <PanelLeftClose className="w-4 h-4" />
+          )}
+        </button>
+
         <button
           type="button"
           onClick={() => setMobileDrawerOpen(false)}
           aria-label="Tutup navigasi samping"
-          className="lg:hidden p-1.5 text-slate-500 hover:text-slate-900 rounded-lg"
+          className="lg:hidden p-1.5 text-zinc-400 hover:text-zinc-100 rounded-lg"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
 
-      {/* Primary Workspace Views */}
-      <nav aria-label="Menu utama MuseHub" className="p-3 space-y-1">
+      {/* Command Palette Trigger */}
+      <div className="p-2.5 border-b border-white/10">
         <button
           type="button"
+          onClick={() => {
+            setCommandPaletteOpen(true);
+            setMobileDrawerOpen(false);
+          }}
+          aria-label="Buka Palet Perintah Cepat (Ctrl+K)"
+          title="Palet Perintah Cepat (Ctrl+K)"
+          className={`w-full flex items-center ${
+            collapsed ? "justify-center p-2" : "justify-between px-3 py-2"
+          } text-xs text-zinc-400 hover:text-zinc-100 bg-zinc-900/80 hover:bg-zinc-900 border border-white/10 rounded-lg transition-colors whitespace-nowrap`}
+        >
+          <span className="inline-flex items-center gap-2">
+            <Search className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+            {!collapsed && <span>Cari Perintah...</span>}
+          </span>
+          {!collapsed && (
+            <kbd className="font-mono text-[10px] text-zinc-400 bg-zinc-950 px-1.5 py-0.5 rounded border border-white/10">
+              Ctrl K
+            </kbd>
+          )}
+        </button>
+      </div>
+
+      {/* Primary Workspace Views */}
+      <nav aria-label="Menu utama MuseHub" className="p-2.5 space-y-1">
+        <SidebarNavButton
+          collapsed={collapsed}
+          active={activeSection === "browser"}
+          label="Browser Akun"
+          counter={`${browserTabs.length}T`}
+          icon={<Globe className="w-4 h-4 shrink-0" />}
           onClick={() => {
             setActiveSection("browser");
             setMobileDrawerOpen(false);
           }}
-          className={`w-full flex items-center justify-between px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
-            activeSection === "browser"
-              ? "bg-slate-900 text-white"
-              : "text-slate-700 hover:bg-slate-100"
-          }`}
-        >
-          <span className="inline-flex items-center gap-2.5">
-            <Globe className="w-4 h-4" />
-            Browser Akun
-          </span>
-          <span
-            className={`text-xs font-mono tabular-nums ${
-              activeSection === "browser" ? "text-slate-300" : "text-slate-400"
-            }`}
-          >
-            {browserTabs.length}T
-          </span>
-        </button>
-
-        <button
-          type="button"
+        />
+        <SidebarNavButton
+          collapsed={collapsed}
+          active={activeSection === "workspace"}
+          label="Ruang Kerja Sesi"
+          counter={`${layoutMode}P`}
+          icon={<LayoutGrid className="w-4 h-4 shrink-0" />}
           onClick={() => {
             setActiveSection("workspace");
             setMobileDrawerOpen(false);
           }}
-          className={`w-full flex items-center justify-between px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
-            activeSection === "workspace"
-              ? "bg-slate-900 text-white"
-              : "text-slate-700 hover:bg-slate-100"
-          }`}
-        >
-          <span className="inline-flex items-center gap-2.5">
-            <LayoutGrid className="w-4 h-4" />
-            Ruang Kerja Sesi
-          </span>
-          <span
-            className={`text-xs font-mono tabular-nums ${
-              activeSection === "workspace"
-                ? "text-slate-300"
-                : "text-slate-400"
-            }`}
-          >
-            {layoutMode}P
-          </span>
-        </button>
-
-        <button
-          type="button"
+        />
+        <SidebarNavButton
+          collapsed={collapsed}
+          active={activeSection === "bridge"}
+          label="Muse Chat Bridge"
+          counter={`${bridges.length}`}
+          icon={<ArrowRightLeft className="w-4 h-4 shrink-0" />}
           onClick={() => {
             setActiveSection("bridge");
             setMobileDrawerOpen(false);
           }}
-          className={`w-full flex items-center justify-between px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
-            activeSection === "bridge"
-              ? "bg-slate-900 text-white"
-              : "text-slate-700 hover:bg-slate-100"
-          }`}
-        >
-          <span className="inline-flex items-center gap-2.5">
-            <ArrowRightLeft className="w-4 h-4" />
-            Muse Chat Bridge
-          </span>
-          <span
-            className={`text-xs font-mono tabular-nums ${
-              activeSection === "bridge" ? "text-slate-300" : "text-slate-400"
-            }`}
-          >
-            {bridges.length}
-          </span>
-        </button>
-
-        <button
-          type="button"
+        />
+        <SidebarNavButton
+          collapsed={collapsed}
+          active={activeSection === "cortex"}
+          label="Memori & Pola Proyek"
+          counter={`${sharedCortex.projectCapsules.length}K`}
+          icon={<Cpu className="w-4 h-4 shrink-0" />}
+          onClick={() => {
+            setActiveSection("cortex");
+            setMobileDrawerOpen(false);
+          }}
+        />
+        <SidebarNavButton
+          collapsed={collapsed}
+          active={activeSection === "notes"}
+          label="Catatan & Ide"
+          counter={`${operatorNotes.length}`}
+          icon={<FileText className="w-4 h-4 shrink-0" />}
           onClick={() => {
             setActiveSection("notes");
             setMobileDrawerOpen(false);
           }}
-          className={`w-full flex items-center justify-between px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
-            activeSection === "notes"
-              ? "bg-slate-900 text-white"
-              : "text-slate-700 hover:bg-slate-100"
-          }`}
-        >
-          <span className="inline-flex items-center gap-2.5">
-            <FileText className="w-4 h-4" />
-            Catatan & Ide
-          </span>
-          <span
-            className={`text-xs font-mono tabular-nums ${
-              activeSection === "notes" ? "text-slate-300" : "text-slate-400"
-            }`}
-          >
-            {operatorNotes.length}
-          </span>
-        </button>
-
-        <button
-          type="button"
+        />
+        <SidebarNavButton
+          collapsed={collapsed}
+          active={activeSection === "accounts"}
+          label="Manajer Akun"
+          counter={`${accounts.length}`}
+          icon={<Users className="w-4 h-4 shrink-0" />}
           onClick={() => {
             setActiveSection("accounts");
             setMobileDrawerOpen(false);
           }}
-          className={`w-full flex items-center justify-between px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
-            activeSection === "accounts"
-              ? "bg-slate-900 text-white"
-              : "text-slate-700 hover:bg-slate-100"
-          }`}
-        >
-          <span className="inline-flex items-center gap-2.5">
-            <Users className="w-4 h-4" />
-            Manajer Akun
-          </span>
-          <span
-            className={`text-xs font-mono tabular-nums ${
-              activeSection === "accounts"
-                ? "text-slate-300"
-                : "text-slate-400"
-            }`}
-          >
-            {accounts.length}
-          </span>
-        </button>
+        />
       </nav>
 
       {/* Quick Account Switcher List */}
-      <div className="px-4 pt-4 pb-2 border-t border-slate-200 flex items-center justify-between">
-        <span className="text-xs font-semibold text-slate-500">
-          Kontainer Akun ({accounts.length})
-        </span>
-        <button
-          type="button"
-          onClick={() => {
-            setEditingAccount(null);
-            setAccountModalOpen(true);
-            setMobileDrawerOpen(false);
-          }}
-          aria-label="Tambah kontainer akun Muse AI"
-          className="text-xs font-medium text-blue-600 hover:text-blue-700 whitespace-nowrap"
-        >
-          + Baru
-        </button>
-      </div>
+      {!collapsed ? (
+        <div className="px-4 pt-3 pb-2 border-t border-white/10 flex items-center justify-between">
+          <span className="text-xs font-semibold text-zinc-400">
+            Kontainer Akun ({accounts.length})
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setEditingAccount(null);
+              setAccountModalOpen(true);
+              setMobileDrawerOpen(false);
+            }}
+            aria-label="Tambah kontainer akun Muse AI"
+            className="text-xs font-medium text-indigo-400 hover:text-indigo-300 whitespace-nowrap"
+          >
+            + Baru
+          </button>
+        </div>
+      ) : (
+        <div className="pt-2 border-t border-white/10" />
+      )}
 
-      <div className="flex-1 overflow-y-auto px-3 pb-3 space-y-1">
+      <div className="flex-1 overflow-y-auto px-2.5 pb-3 space-y-1">
         {accounts.map((acc) => {
           const isSelectedInCurrentView =
             activeSection === "browser"
@@ -1174,36 +1686,45 @@ export default function App() {
             <button
               key={acc.id}
               type="button"
-              onClick={() => handleOpenAccountInWorkspace(acc.id)}
-              className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left transition-colors ${
+              onClick={() => handleSidebarSelectAccount(acc.id)}
+              aria-label={`Buka kontainer ${acc.containerId} ${acc.name}`}
+              title={`${acc.name} (${acc.containerId} · ${acc.handle})`}
+              className={`w-full flex items-center ${
+                collapsed ? "justify-center p-1.5" : "gap-2.5 px-2.5 py-2"
+              } rounded-lg text-left transition-colors ${
                 isSelectedInCurrentView
-                  ? "bg-blue-50/80 text-slate-900"
-                  : "hover:bg-slate-100 text-slate-700"
+                  ? "bg-indigo-500/15 text-zinc-100"
+                  : "hover:bg-zinc-900 text-zinc-300"
               }`}
             >
               <AccountAvatar
                 name={acc.name}
                 avatarUrl={acc.avatarUrl}
+                accentColor={acc.accentColor}
                 size="sm"
               />
-              <div className="min-w-0 flex-1">
-                <div className="text-xs font-semibold text-slate-900 truncate">
-                  {acc.name}
-                </div>
-                <div className="text-[11px] font-mono text-slate-500 truncate">
-                  {acc.containerId} · {acc.handle}
-                </div>
-              </div>
-              {acc.status === "active" ? (
-                <CheckCircle2
-                  aria-label="Aktif"
-                  className="w-3.5 h-3.5 text-emerald-600 shrink-0"
-                />
-              ) : (
-                <PauseCircle
-                  aria-label="Dijeda"
-                  className="w-3.5 h-3.5 text-amber-600 shrink-0"
-                />
+              {!collapsed && (
+                <>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-zinc-100 truncate">
+                      {acc.name}
+                    </div>
+                    <div className="text-[11px] font-mono tabular-nums text-zinc-400 truncate">
+                      {acc.containerId} · {acc.handle}
+                    </div>
+                  </div>
+                  {acc.status === "active" ? (
+                    <CheckCircle2
+                      aria-label="Aktif"
+                      className="w-3.5 h-3.5 text-emerald-400 shrink-0"
+                    />
+                  ) : (
+                    <PauseCircle
+                      aria-label="Dijeda"
+                      className="w-3.5 h-3.5 text-amber-400 shrink-0"
+                    />
+                  )}
+                </>
               )}
             </button>
           );
@@ -1211,69 +1732,81 @@ export default function App() {
       </div>
 
       {/* Footer Actions: Quick Scratchpad Drawer Trigger + Reset */}
-      <div className="p-3 border-t border-slate-200 space-y-1.5">
+      <div className="p-2.5 border-t border-white/10 space-y-1.5">
         <button
           type="button"
           onClick={() => {
             setScratchpadOpen(true);
             setMobileDrawerOpen(false);
           }}
-          className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
+          aria-label={`Buka Catatan Cepat (${operatorNotes.length})`}
+          title={`Catatan Cepat (${operatorNotes.length})`}
+          className={`w-full inline-flex items-center justify-center gap-2 ${
+            collapsed ? "p-2" : "px-3 py-2"
+          } text-xs font-medium text-zinc-200 bg-zinc-900 hover:bg-zinc-800 border border-white/10 rounded-lg transition-colors whitespace-nowrap`}
         >
-          <NotebookPen className="w-3.5 h-3.5" />
-          Catatan Cepat ({operatorNotes.length})
+          <NotebookPen className="w-3.5 h-3.5 shrink-0" />
+          {!collapsed && <span>Catatan Cepat ({operatorNotes.length})</span>}
         </button>
 
         <button
           type="button"
           onClick={handleResetDemoData}
-          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap"
+          aria-label="Pulihkan Data Awal"
+          title="Pulihkan Data Awal"
+          className={`w-full inline-flex items-center justify-center gap-1.5 ${
+            collapsed ? "p-2" : "px-3 py-1.5"
+          } text-xs text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900 rounded-lg transition-colors whitespace-nowrap`}
         >
-          <RotateCcw className="w-3.5 h-3.5" />
-          Pulihkan Data Awal
+          <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+          {!collapsed && <span>Pulihkan Data Awal</span>}
         </button>
       </div>
     </div>
   );
 
   return (
-    <div id="top" className="min-h-screen flex bg-slate-50 text-slate-900">
-      {/* Desktop Sidebar (256px) */}
-      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">
-        {sidebarContent}
+    <div id="top" className="min-h-screen flex bg-[#090B10] text-zinc-100">
+      {/* Desktop Collapsible Smart Rail (w-64 expanded / w-16 icon rail) */}
+      <aside
+        className={`hidden lg:block ${
+          sidebarCollapsed ? "w-16" : "w-64"
+        } shrink-0 sticky top-0 h-screen`}
+      >
+        {renderSidebarContent(sidebarCollapsed)}
       </aside>
 
       {/* Mobile Sidebar Drawer */}
       {mobileDrawerOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
-            className="fixed inset-0 bg-slate-900/40"
+            className="fixed inset-0 bg-black/70"
             onClick={() => setMobileDrawerOpen(false)}
             aria-hidden="true"
           />
           <aside className="relative z-10 w-72 max-w-[85vw] h-full">
-            {sidebarContent}
+            {renderSidebarContent(false)}
           </aside>
         </div>
       )}
 
       {/* Main Content Shell */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* SaaS Top Bar Contract: Zone 1 Breadcrumb — Zone 2 (5 Single-Line Nav Links) — Zone 3 (1 Primary CTA) */}
-        <header className="h-14 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-8 sticky top-0 z-30">
+        {/* Strict 3-Zone Top Bar Contract: Zone 1 Breadcrumb — Zone 2 (5 Single-Line Nav Links) — Zone 3 (1 Primary CTA) */}
+        <header className="h-14 bg-zinc-950/90 backdrop-blur border-b border-white/10 px-4 sm:px-6 flex items-center justify-between gap-8 sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileDrawerOpen(true)}
               aria-label="Buka menu navigasi"
-              className="lg:hidden p-1.5 text-slate-600 hover:text-slate-900 rounded-lg"
+              className="lg:hidden p-1.5 text-zinc-400 hover:text-zinc-100 rounded-lg"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="text-sm font-medium text-slate-600 truncate">
-              <span className="text-slate-400">MuseHub</span>
-              <span className="mx-2 text-slate-300">/</span>
-              <span className="font-semibold text-slate-900">
+            <div className="text-sm font-medium text-zinc-400 whitespace-nowrap truncate">
+              <span className="text-zinc-500">MuseHub</span>
+              <span className="mx-2 text-zinc-600">/</span>
+              <span className="font-semibold text-zinc-100">
                 {sectionLabel}
               </span>
             </div>
@@ -1281,14 +1814,14 @@ export default function App() {
 
           <nav
             aria-label="Pintasan tampilan ruang kerja"
-            className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600"
+            className="hidden md:flex items-center gap-6 text-sm font-medium text-zinc-400"
           >
             <button
               type="button"
               onClick={() => setActiveSection("browser")}
-              className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 ${
+              className={`hover:text-zinc-100 transition-colors whitespace-nowrap shrink-0 ${
                 activeSection === "browser"
-                  ? "text-slate-900 underline underline-offset-8 decoration-2 decoration-blue-600"
+                  ? "text-zinc-100 underline underline-offset-8 decoration-2 decoration-indigo-500"
                   : ""
               }`}
             >
@@ -1297,9 +1830,9 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveSection("workspace")}
-              className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 ${
+              className={`hover:text-zinc-100 transition-colors whitespace-nowrap shrink-0 ${
                 activeSection === "workspace"
-                  ? "text-slate-900 underline underline-offset-8 decoration-2 decoration-blue-600"
+                  ? "text-zinc-100 underline underline-offset-8 decoration-2 decoration-indigo-500"
                   : ""
               }`}
             >
@@ -1308,9 +1841,9 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveSection("bridge")}
-              className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 ${
+              className={`hover:text-zinc-100 transition-colors whitespace-nowrap shrink-0 ${
                 activeSection === "bridge"
-                  ? "text-slate-900 underline underline-offset-8 decoration-2 decoration-blue-600"
+                  ? "text-zinc-100 underline underline-offset-8 decoration-2 decoration-indigo-500"
                   : ""
               }`}
             >
@@ -1318,21 +1851,21 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveSection("notes")}
-              className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 ${
-                activeSection === "notes"
-                  ? "text-slate-900 underline underline-offset-8 decoration-2 decoration-blue-600"
+              onClick={() => setActiveSection("cortex")}
+              className={`hover:text-zinc-100 transition-colors whitespace-nowrap shrink-0 ${
+                activeSection === "cortex"
+                  ? "text-zinc-100 underline underline-offset-8 decoration-2 decoration-indigo-500"
                   : ""
               }`}
             >
-              Catatan Ide
+              Memori Proyek
             </button>
             <button
               type="button"
               onClick={() => setActiveSection("accounts")}
-              className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 ${
+              className={`hover:text-zinc-100 transition-colors whitespace-nowrap shrink-0 ${
                 activeSection === "accounts"
-                  ? "text-slate-900 underline underline-offset-8 decoration-2 decoration-blue-600"
+                  ? "text-zinc-100 underline underline-offset-8 decoration-2 decoration-indigo-500"
                   : ""
               }`}
             >
@@ -1347,7 +1880,7 @@ export default function App() {
                 setEditingAccount(null);
                 setAccountModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
               Tambah Akun
@@ -1363,6 +1896,7 @@ export default function App() {
               bridges={bridges}
               browserTabs={browserTabs}
               activeTabAccountId={activeTabAccountId}
+              sharedCortex={sharedCortex}
               loadingByAccount={loadingByAccount}
               onSelectTabAccount={(id) => setActiveTabAccountId(id)}
               onOpenAccountTab={handleOpenBrowserTab}
@@ -1393,11 +1927,13 @@ export default function App() {
               onSendQuickNoteBetweenAccounts={
                 handleSendQuickNoteBetweenAccounts
               }
+              onCaptureWebOutputToCortex={handleCaptureWebOutputToCortex}
               onOpenAddAccountModal={() => {
                 setEditingAccount(null);
                 setAccountModalOpen(true);
               }}
               onJumpToFullBridge={() => setActiveSection("bridge")}
+              onJumpToCortexStudio={() => setActiveSection("cortex")}
             />
           )}
 
@@ -1405,6 +1941,7 @@ export default function App() {
             <MultiSessionWorkspace
               accounts={accounts}
               bridges={bridges}
+              sharedCortex={sharedCortex}
               layoutMode={layoutMode}
               paneAccountIds={paneAccountIds}
               loadingByAccount={loadingByAccount}
@@ -1433,6 +1970,11 @@ export default function App() {
                   )
                 )
               }
+              onToggleAccountGlobalDna={handleToggleAccountGlobalDna}
+              onToggleAccountCapsuleSubscription={
+                handleToggleAccountCapsuleSubscription
+              }
+              onDistillSessionToCortex={handleDistillSessionToCortex}
               onClearSessionMessages={(accountId) =>
                 setAccounts((prev) =>
                   prev.map((a) =>
@@ -1455,6 +1997,7 @@ export default function App() {
             <MuseChatBridgeView
               accounts={accounts}
               bridges={bridges}
+              sharedCortex={sharedCortex}
               selectedBridgeId={selectedBridgeId}
               activeRelayStepLabel={activeRelayStepLabel}
               bridgeError={bridgeError}
@@ -1473,13 +2016,34 @@ export default function App() {
               onSendBridgeOperatorPrompt={handleSendBridgeOperatorPrompt}
               onTriggerSingleAccountTurn={handleTriggerSingleBridgeAccount}
               onTriggerFullRelay={handleTriggerFullRelay}
+              onDistillBridgeToCortex={handleDistillBridgeToCortex}
               onDismissBridgeError={() => setBridgeError(null)}
+            />
+          )}
+
+          {activeSection === "cortex" && (
+            <SharedCortexView
+              accounts={accounts}
+              sharedCortex={sharedCortex}
+              onSaveGlobalDna={handleSaveGlobalDna}
+              onCreateCapsule={handleCreateCapsule}
+              onUpdateCapsule={handleUpdateCapsule}
+              onDeleteCapsule={handleDeleteCapsule}
+              onToggleAccountCapsuleSubscription={
+                handleToggleAccountCapsuleSubscription
+              }
+              onToggleAccountGlobalDna={handleToggleAccountGlobalDna}
+              onAppendManualEpisodicEntry={handleAppendManualEpisodicEntry}
+              onClearEpisodicBus={() =>
+                setSharedCortex((prev) => ({ ...prev, episodicBus: [] }))
+              }
             />
           )}
 
           {activeSection === "notes" && (
             <OperatorNotesView
               notes={operatorNotes}
+              projectCapsules={sharedCortex.projectCapsules}
               selectedNoteId={selectedNoteId}
               onSelectNote={(id) => setSelectedNoteId(id)}
               onCreateNote={handleCreateOperatorNote}
@@ -1503,6 +2067,7 @@ export default function App() {
                   removeNoteChecklistItem(prev, id, itemId, nowTime())
                 )
               }
+              onPromoteNoteToCapsule={handlePromoteNoteToCapsule}
               onExportWorkspaceJson={handleExportWorkspaceJson}
               onImportWorkspaceJson={handleImportWorkspaceJson}
             />
@@ -1512,7 +2077,9 @@ export default function App() {
             <AccountManagerView
               accounts={accounts}
               bridges={bridges}
-              onOpenInWorkspace={handleOpenAccountInWorkspace}
+              sharedCortex={sharedCortex}
+              onOpenInBrowserTab={handleJumpToBrowserAccount}
+              onOpenInWorkspace={handleJumpToWorkspaceAccount}
               onOpenAddModal={() => {
                 setEditingAccount(null);
                 setAccountModalOpen(true);
@@ -1524,6 +2091,7 @@ export default function App() {
               onToggleStatus={handleToggleAccountStatus}
               onDeleteAccount={handleDeleteAccount}
               onJumpToBridges={() => setActiveSection("bridge")}
+              onJumpToCortex={() => setActiveSection("cortex")}
             />
           )}
         </main>
@@ -1547,9 +2115,26 @@ export default function App() {
         }}
       />
 
+      {/* Global Ctrl+K Command Palette Modal */}
+      <CommandPaletteModal
+        open={commandPaletteOpen}
+        accounts={accounts}
+        sharedCortex={sharedCortex}
+        onClose={() => setCommandPaletteOpen(false)}
+        onNavigateSection={(sec) => setActiveSection(sec)}
+        onJumpToBrowserTab={handleJumpToBrowserAccount}
+        onJumpToWorkspaceAccount={handleJumpToWorkspaceAccount}
+        onOpenQuickScratchpad={() => setScratchpadOpen(true)}
+        onOpenNewAccountModal={() => {
+          setEditingAccount(null);
+          setAccountModalOpen(true);
+        }}
+      />
+
       {accountModalOpen && (
         <AccountFormModal
           existingAccounts={accounts}
+          projectCapsules={sharedCortex.projectCapsules}
           editingAccount={editingAccount}
           onClose={() => {
             setAccountModalOpen(false);
@@ -1559,5 +2144,51 @@ export default function App() {
         />
       )}
     </div>
+  );
+}
+
+function SidebarNavButton({
+  collapsed,
+  active,
+  label,
+  counter,
+  icon,
+  onClick,
+}: {
+  collapsed: boolean;
+  active: boolean;
+  label: string;
+  counter: string;
+  icon: ReactNode;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      title={`${label} (${counter})`}
+      className={`w-full flex items-center ${
+        collapsed ? "justify-center p-2.5" : "justify-between px-3 py-2"
+      } text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
+        active
+          ? "bg-indigo-600 text-white"
+          : "text-zinc-300 hover:text-zinc-100 hover:bg-zinc-900"
+      }`}
+    >
+      <span className="inline-flex items-center gap-2.5">
+        {icon}
+        {!collapsed && <span>{label}</span>}
+      </span>
+      {!collapsed && (
+        <span
+          className={`text-xs font-mono tabular-nums ${
+            active ? "text-indigo-200" : "text-zinc-500"
+          }`}
+        >
+          {counter}
+        </span>
+      )}
+    </button>
   );
 }

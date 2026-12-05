@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { User } from "lucide-react";
 import { isSafeAvatarUrl } from "../utils/museWorkspaceLogic";
+import { getAccentThemeClasses } from "../utils/sharedCortexLogic";
 
 interface AccountAvatarProps {
   name: string;
   avatarUrl?: string;
+  accentColor?: string;
   size?: "sm" | "md" | "lg";
 }
 
@@ -18,9 +20,11 @@ function getInitials(name: string): string {
 export function AccountAvatar({
   name,
   avatarUrl,
+  accentColor,
   size = "md",
 }: AccountAvatarProps) {
   const [imgError, setImgError] = useState(false);
+  const accent = getAccentThemeClasses(accentColor);
 
   const sizeClass =
     size === "sm"
@@ -29,6 +33,8 @@ export function AccountAvatar({
         ? "w-11 h-11 text-sm"
         : "w-9 h-9 text-xs";
 
+  const ringClass = accentColor ? accent.ring : "border border-white/10";
+
   if (avatarUrl && isSafeAvatarUrl(avatarUrl) && !imgError) {
     return (
       <img
@@ -36,7 +42,7 @@ export function AccountAvatar({
         alt={`Foto profil akun ${name}`}
         referrerPolicy="no-referrer"
         onError={() => setImgError(true)}
-        className={`${sizeClass} rounded-lg object-cover border border-slate-200 shrink-0 bg-slate-100`}
+        className={`${sizeClass} rounded-lg object-cover ${ringClass} shrink-0 bg-zinc-800`}
       />
     );
   }
@@ -46,9 +52,9 @@ export function AccountAvatar({
   return (
     <div
       aria-hidden="true"
-      className={`${sizeClass} rounded-lg bg-slate-100 border border-slate-200 text-slate-700 font-semibold flex items-center justify-center shrink-0 select-none`}
+      className={`${sizeClass} rounded-lg bg-zinc-800/90 ${ringClass} text-zinc-100 font-semibold flex items-center justify-center shrink-0 select-none`}
     >
-      {initials || <User className="w-4 h-4 text-slate-500" />}
+      {initials || <User className="w-4 h-4 text-zinc-400" />}
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { isValidContainerId } from "./museBrowserLogic";
+import { isValidSharedCortexState } from "./sharedCortexLogic";
 
 export type NoteCategory = "ide" | "riset" | "agenda" | "konten" | "pribadi";
 
@@ -371,6 +372,14 @@ export function validateWorkspaceBackupPayload(raw: unknown): {
       ) {
         return { valid: false, error: "Struktur atribut catatan pribadi pada cadangan tidak valid." };
       }
+    }
+  }
+  if (candidate.sharedCortex !== undefined) {
+    if (!isValidSharedCortexState(candidate.sharedCortex)) {
+      return {
+        valid: false,
+        error: "Struktur memori proyek (Shared Cortex) pada file cadangan tidak valid.",
+      };
     }
   }
   return { valid: true };

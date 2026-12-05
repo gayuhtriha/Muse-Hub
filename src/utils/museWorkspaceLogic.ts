@@ -22,6 +22,9 @@ export interface MuseAccount {
   role: string;
   portalUrl: string;
   avatarUrl?: string;
+  accentColor?: string;
+  inheritGlobalDna?: boolean;
+  subscribedCapsuleIds?: string[];
   status: AccountStatus;
   systemPrompt: string;
   memoryContext: string;
@@ -57,6 +60,9 @@ export interface NewAccountInput {
   email: string;
   role: string;
   portalUrl?: string;
+  accentColor?: string;
+  inheritGlobalDna?: boolean;
+  subscribedCapsuleIds?: string[];
   systemPrompt: string;
   memoryContext?: string;
 }

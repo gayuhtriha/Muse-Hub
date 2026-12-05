@@ -3,7 +3,7 @@ import express from "express";
 import type { NextFunction, Request, Response } from "express";
 import path from "path";
 import { fileURLToPath } from "url";
-import { GoogleGenAI, ThinkingLevel } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import {
   ALLOWED_GATEWAY_ORIGINS,
   isValidContainerId,
@@ -1005,6 +1005,149 @@ async function startServer() {
       }
 
       res.json({ reply: replyText });
+    } catch (err) {
+      const mapped = mapApiError(err);
+      res.status(mapped.status).json({ error: mapped.message, code: mapped.code });
+    }
+  });
+
+  // Distill Conversation Transcript or Web Output into Structured Project Capsule Pattern
+  app.post("/api/muse/distill-pattern", async (req: Request, res: Response) => {
+    if (req.get("x-requested-with") !== "MuseHub") {
+      res.status(403).json({
+        error: "Header keamanan permintaan tidak valid.",
+        code: "FORBIDDEN_ORIGIN",
+      });
+      return;
+    }
+
+    try {
+      const { transcript, contextHint } = req.body as {
+        transcript?: string;
+        contextHint?: string;
+      };
+
+      if (!transcript || typeof transcript !== "string" || !transcript.trim()) {
+        res.status(400).json({
+          error: "Transkrip percakapan atau hasil kerja wajib diisi untuk diekstrak.",
+          code: "VALIDATION_ERROR",
+        });
+        return;
+      }
+
+      if (transcript.length > MAX_PROMPT_CHARS) {
+        res.status(400).json({
+          error: `Teks sumber melebihi batas maksimal (${MAX_PROMPT_CHARS} karakter).`,
+          code: "PAYLOAD_TOO_LARGE",
+        });
+        return;
+      }
+
+      const safeHint =
+        typeof contextHint === "string" ? contextHint.trim().slice(0, 1200) : "";
+
+      const ai = createGenAiClient();
+
+      const systemInstruction = [
+        "Anda adalah Arsitek Rekayasa Utama di MuseHub Shared Engineering Cortex.",
+        "Tugas Anda: Ekstrak intisari teknis, standar arsitektur, aturan alur kerja, dan pelajaran penting dari transkrip percakapan atau hasil kerja akun Muse AI agar dapat diwariskan ke proyek dan akun baru.",
+        "Gunakan Bahasa Indonesia yang padat, presisi, dan langsung siap diterapkan (poin-poin singkat diawali tanda '-').",
+        "Batasi panjang setiap bagian: summary <= 320 karakter, architecturePatterns <= 460 karakter, workflowRules <= 400 karakter, lessonsLearned <= 400 karakter.",
+      ].join("\n");
+
+      const promptContents = [
+        safeHint ? `Konteks Akun / Proyek Sumber:\n${safeHint}` : "",
+        `Transkrip / Output yang Akan Diekstrak:\n${transcript.trim()}`,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      const response = await ai.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: promptContents,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              suggestedName: {
+                type: Type.STRING,
+                description:
+                  "Usulan nama singkat kapsul pola proyek (maksimal 60 karakter).",
+              },
+              summary: {
+                type: Type.STRING,
+                description:
+                  "Ringkasan 1-2 kalimat mengenai tujuan dan ruang lingkup pola proyek.",
+              },
+              architecturePatterns: {
+                type: Type.STRING,
+                description:
+                  "Daftar poin pola arsitektur, modularitas, atau struktur data yang terbukti efektif.",
+              },
+              workflowRules: {
+                type: Type.STRING,
+                description:
+                  "Daftar poin aturan alur kerja, kolaborasi lintas akun, atau standar validasi.",
+              },
+              lessonsLearned: {
+                type: Type.STRING,
+                description:
+                  "Daftar poin pelajaran penting, pencegahan bug/regresi, atau batasan sistem.",
+              },
+            },
+            required: [
+              "suggestedName",
+              "summary",
+              "architecturePatterns",
+              "workflowRules",
+              "lessonsLearned",
+            ],
+          },
+        },
+      });
+
+      const rawJson = (response.text ?? "").trim();
+      if (!rawJson) {
+        res.status(502).json({
+          error: "Model ekstraksi mengembalikan respons kosong.",
+          code: "EMPTY_RESPONSE",
+        });
+        return;
+      }
+
+      let parsedPattern: Record<string, unknown>;
+      try {
+        parsedPattern = JSON.parse(rawJson) as Record<string, unknown>;
+      } catch {
+        res.status(502).json({
+          error: "Gagal mengurai struktur JSON hasil ekstraksi pola.",
+          code: "PARSE_ERROR",
+        });
+        return;
+      }
+
+      const pattern = {
+        suggestedName: String(parsedPattern.suggestedName ?? "Kapsul Pola Baru")
+          .trim()
+          .slice(0, 80),
+        summary: String(parsedPattern.summary ?? "").trim().slice(0, 380),
+        architecturePatterns: String(
+          parsedPattern.architecturePatterns ?? ""
+        )
+          .trim()
+          .slice(0, 520),
+        workflowRules: String(parsedPattern.workflowRules ?? "")
+          .trim()
+          .slice(0, 450),
+        lessonsLearned: String(parsedPattern.lessonsLearned ?? "")
+          .trim()
+          .slice(0, 450),
+      };
+
+      res.json({ pattern });
     } catch (err) {
       const mapped = mapApiError(err);
       res.status(mapped.status).json({ error: mapped.message, code: mapped.code });

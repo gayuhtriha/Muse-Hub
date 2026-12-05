@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
 import {
+  ArrowUpRight,
   CheckCircle2,
   Copy,
   Download,
@@ -26,9 +27,11 @@ import {
   parseTagsInput,
   validateNoteInput,
 } from "../utils/operatorNotesLogic";
+import type { ProjectCapsule } from "../utils/sharedCortexLogic";
 
 interface OperatorNotesViewProps {
   notes: OperatorNote[];
+  projectCapsules: ProjectCapsule[];
   selectedNoteId: string;
   onSelectNote: (noteId: string) => void;
   onCreateNote: (input: NewNoteInput) => void;
@@ -41,11 +44,20 @@ interface OperatorNotesViewProps {
   onAddChecklistItem: (noteId: string, text: string) => void;
   onToggleChecklistItem: (noteId: string, itemId: string) => void;
   onRemoveChecklistItem: (noteId: string, itemId: string) => void;
+  onPromoteNoteToCapsule: (
+    capsuleId: string,
+    noteTitle: string,
+    noteContent: string
+  ) => void;
   onExportWorkspaceJson: () => void;
   onImportWorkspaceJson: (rawJsonText: string) => string | undefined;
 }
 
-function triggerTextDownload(filename: string, content: string, mimeType: string) {
+function triggerTextDownload(
+  filename: string,
+  content: string,
+  mimeType: string
+) {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
@@ -59,6 +71,7 @@ function triggerTextDownload(filename: string, content: string, mimeType: string
 
 export function OperatorNotesView({
   notes,
+  projectCapsules,
   selectedNoteId,
   onSelectNote,
   onCreateNote,
@@ -68,15 +81,21 @@ export function OperatorNotesView({
   onAddChecklistItem,
   onToggleChecklistItem,
   onRemoveChecklistItem,
+  onPromoteNoteToCapsule,
   onExportWorkspaceJson,
   onImportWorkspaceJson,
 }: OperatorNotesViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
-  const [categoryFilter, setCategoryFilter] = useState<"all" | NoteCategory>("all");
+  const [categoryFilter, setCategoryFilter] = useState<"all" | NoteCategory>(
+    "all"
+  );
   const [onlyPinned, setOnlyPinned] = useState(false);
 
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [newChecklistText, setNewChecklistText] = useState("");
+  const [targetCapsuleId, setTargetCapsuleId] = useState<string>(
+    projectCapsules[0]?.id ?? ""
+  );
   const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -89,7 +108,16 @@ export function OperatorNotesView({
   );
 
   const activeNote =
-    notes.find((n) => n.id === selectedNoteId) ?? visibleNotes[0] ?? notes[0] ?? null;
+    notes.find((n) => n.id === selectedNoteId) ??
+    visibleNotes[0] ??
+    notes[0] ??
+    null;
+
+  const effectiveCapsuleId = projectCapsules.some(
+    (c) => c.id === targetCapsuleId
+  )
+    ? targetCapsuleId
+    : projectCapsules[0]?.id ?? "";
 
   const showToast = (msg: string) => {
     setStatusFeedback(msg);
@@ -127,6 +155,19 @@ export function OperatorNotesView({
     showToast("Seluruh arsip catatan berhasil diunduh (.md).");
   };
 
+  const handlePromoteToCapsule = () => {
+    if (!activeNote || !effectiveCapsuleId) return;
+    const capsule = projectCapsules.find((c) => c.id === effectiveCapsuleId);
+    onPromoteNoteToCapsule(
+      effectiveCapsuleId,
+      activeNote.title,
+      activeNote.content
+    );
+    showToast(
+      `Ringkasan "${activeNote.title}" berhasil dipromosikan secara manual ke kapsul "${capsule?.name ?? "Proyek"}".`
+    );
+  };
+
   const handleImportFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
@@ -144,7 +185,9 @@ export function OperatorNotesView({
         setImportError(err);
       } else {
         setImportError(null);
-        showToast("Cadangan ruang kerja & catatan berhasil dipulihkan.");
+        showToast(
+          "Cadangan ruang kerja, Shared Cortex, & catatan berhasil dipulihkan."
+        );
       }
     } catch {
       setImportError("Gagal membaca file cadangan JSON.");
@@ -172,13 +215,16 @@ export function OperatorNotesView({
   return (
     <div className="space-y-4">
       {/* Header Bar: Local Non-AI Context Guarantee + Backup & Export Utilities */}
-      <section className="bg-white border border-slate-200 rounded-xl px-4 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <section className="bg-zinc-900/75 border border-white/10 rounded-xl px-4 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-slate-900">
-            Catatan & Ide Pribadi Operator (Lokal — Di Luar Konteks AI)
+          <h2 className="text-sm font-semibold text-zinc-100">
+            Catatan & Ide Pribadi Operator (Terisolasi dari Konteks Otomatis AI)
           </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Seluruh ide, daftar tindak lanjut, dan draf di halaman ini disimpan mandiri di perangkat Anda dan tidak pernah dikirim ke memori akun Muse AI mana pun.
+          <p className="text-xs text-zinc-400 mt-0.5">
+            Seluruh ide dan draf di halaman ini tersimpan lokal di perangkat
+            Anda dan tidak pernah dikirim ke endpoint{" "}
+            <code className="font-mono text-zinc-300">/api/muse/*</code> secara
+            otomatis.
           </p>
         </div>
 
@@ -186,7 +232,7 @@ export function OperatorNotesView({
           <button
             type="button"
             onClick={handleDownloadAllMd}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-200 bg-zinc-900 hover:bg-zinc-800 border border-white/10 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
             <Download className="w-3.5 h-3.5" />
             Unduh Semua (.md)
@@ -195,7 +241,7 @@ export function OperatorNotesView({
           <button
             type="button"
             onClick={onExportWorkspaceJson}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-200 bg-zinc-900 hover:bg-zinc-800 border border-white/10 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
             <FileDown className="w-3.5 h-3.5" />
             Cadangkan JSON
@@ -212,7 +258,7 @@ export function OperatorNotesView({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-200 bg-zinc-900 hover:bg-zinc-800 border border-white/10 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
             <FileUp className="w-3.5 h-3.5" />
             Impor JSON
@@ -221,7 +267,7 @@ export function OperatorNotesView({
           <button
             type="button"
             onClick={() => setCreateModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
             Catatan Baru
@@ -232,16 +278,16 @@ export function OperatorNotesView({
       {statusFeedback && (
         <div
           role="status"
-          className="px-4 py-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-900 flex items-center justify-between gap-2"
+          className="px-4 py-2.5 bg-emerald-500/10 border border-emerald-400/30 rounded-lg text-xs text-emerald-200 flex items-center justify-between gap-2"
         >
           <span className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
             {statusFeedback}
           </span>
           <button
             type="button"
             onClick={() => setStatusFeedback(null)}
-            className="font-medium text-emerald-800 whitespace-nowrap shrink-0"
+            className="font-medium text-emerald-300 hover:text-white whitespace-nowrap shrink-0"
           >
             Tutup
           </button>
@@ -251,13 +297,13 @@ export function OperatorNotesView({
       {importError && (
         <div
           role="alert"
-          className="px-4 py-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-900 flex items-center justify-between gap-2"
+          className="px-4 py-2.5 bg-rose-500/10 border border-rose-400/30 rounded-lg text-xs text-rose-200 flex items-center justify-between gap-2"
         >
           <span>{importError}</span>
           <button
             type="button"
             onClick={() => setImportError(null)}
-            className="font-medium text-red-800 whitespace-nowrap shrink-0"
+            className="font-medium text-rose-300 hover:text-white whitespace-nowrap shrink-0"
           >
             Tutup
           </button>
@@ -269,11 +315,11 @@ export function OperatorNotesView({
         {/* Left Column: Search, Category Filters & Note Directory */}
         <section
           aria-label="Daftar catatan pribadi"
-          className="lg:col-span-4 bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col min-h-[600px]"
+          className="lg:col-span-4 bg-zinc-900/75 border border-white/10 rounded-xl overflow-hidden flex flex-col min-h-[600px]"
         >
-          <div className="p-3.5 border-b border-slate-200 space-y-2.5">
+          <div className="p-3.5 border-b border-white/10 space-y-2.5">
             <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <label htmlFor="operator-notes-search" className="sr-only">
                 Cari catatan atau ide
               </label>
@@ -283,11 +329,11 @@ export function OperatorNotesView({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Cari judul, isi, #tag, atau tugas..."
-                className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm bg-zinc-950 border border-white/10 rounded-lg text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
               />
             </div>
 
-            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-zinc-950/80 border border-white/10 rounded-lg">
               {categoryButtons.map((btn) => (
                 <button
                   key={btn.key}
@@ -295,8 +341,8 @@ export function OperatorNotesView({
                   onClick={() => setCategoryFilter(btn.key)}
                   className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                     categoryFilter === btn.key
-                      ? "bg-white text-slate-900 shadow-xs"
-                      : "text-slate-600 hover:text-slate-900"
+                      ? "bg-zinc-800 text-zinc-100"
+                      : "text-zinc-400 hover:text-zinc-200"
                   }`}
                 >
                   {btn.label}
@@ -307,8 +353,8 @@ export function OperatorNotesView({
                 onClick={() => setOnlyPinned((prev) => !prev)}
                 className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                   onlyPinned
-                    ? "bg-slate-900 text-white"
-                    : "text-slate-600 hover:text-slate-900"
+                    ? "bg-indigo-600 text-white"
+                    : "text-zinc-400 hover:text-zinc-200"
                 }`}
               >
                 <Pin className="w-3 h-3" />
@@ -319,12 +365,12 @@ export function OperatorNotesView({
 
           {visibleNotes.length === 0 ? (
             <div className="p-8 text-center space-y-3 my-auto">
-              <p className="text-sm font-medium text-slate-900">
+              <p className="text-sm font-medium text-zinc-100">
                 {notes.length === 0
                   ? "Belum Ada Catatan Tersimpan"
                   : "Tidak Ada Catatan yang Cocok"}
               </p>
-              <p className="text-xs text-slate-500 leading-relaxed">
+              <p className="text-xs text-zinc-400 leading-relaxed">
                 {notes.length === 0
                   ? "Buat catatan pertama Anda untuk menyimpan ide, agenda rapat, atau daftar periksa pribadi."
                   : "Ubah filter kategori atau kata kunci pencarian untuk menampilkan catatan lainnya."}
@@ -333,7 +379,7 @@ export function OperatorNotesView({
                 <button
                   type="button"
                   onClick={() => setCreateModalOpen(true)}
-                  className="px-3.5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  className="px-3.5 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
                   Buat Catatan Pertama
                 </button>
@@ -345,14 +391,14 @@ export function OperatorNotesView({
                     setCategoryFilter("all");
                     setOnlyPinned(false);
                   }}
-                  className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  className="px-3.5 py-2 text-xs font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
                   Reset Filter Catatan
                 </button>
               )}
             </div>
           ) : (
-            <div className="divide-y divide-slate-200 overflow-y-auto flex-1">
+            <div className="divide-y divide-white/10 overflow-y-auto flex-1">
               {visibleNotes.map((note) => {
                 const isSelected = activeNote?.id === note.id;
                 const metrics = computeNoteMetrics(note);
@@ -364,14 +410,14 @@ export function OperatorNotesView({
                     onClick={() => onSelectNote(note.id)}
                     className={`w-full text-left p-4 transition-colors ${
                       isSelected
-                        ? "bg-blue-50/70"
-                        : "bg-white hover:bg-slate-50"
+                        ? "bg-indigo-500/15"
+                        : "bg-transparent hover:bg-zinc-800/60"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <span
                         className={`text-sm font-semibold leading-snug line-clamp-1 ${
-                          isSelected ? "text-blue-950" : "text-slate-900"
+                          isSelected ? "text-indigo-200" : "text-zinc-100"
                         }`}
                       >
                         {note.title}
@@ -379,18 +425,18 @@ export function OperatorNotesView({
                       {note.pinned && (
                         <Pin
                           aria-label="Catatan disematkan"
-                          className="w-3.5 h-3.5 text-blue-600 shrink-0 mt-0.5"
+                          className="w-3.5 h-3.5 text-indigo-400 shrink-0 mt-0.5"
                         />
                       )}
                     </div>
 
-                    <p className="mt-1 text-xs text-slate-600 line-clamp-2 leading-relaxed">
+                    <p className="mt-1 text-xs text-zinc-400 line-clamp-2 leading-relaxed">
                       {note.content || "Belum ada uraian teks..."}
                     </p>
 
                     {/* Zero-Pill Unboxed Metadata Line */}
-                    <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-                      <span className="text-slate-700 font-medium">
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500">
+                      <span className="text-zinc-300 font-medium">
                         {NOTE_CATEGORY_LABELS[note.category]}
                       </span>
                       <span aria-hidden="true">·</span>
@@ -420,20 +466,21 @@ export function OperatorNotesView({
         {/* Right Column: Active Note Editor & Action Checklist */}
         <section
           aria-label="Editor catatan dan daftar tindak lanjut"
-          className="lg:col-span-8 bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col min-h-[600px]"
+          className="lg:col-span-8 bg-zinc-900/75 border border-white/10 rounded-xl overflow-hidden flex flex-col min-h-[600px]"
         >
           {!activeNote || !activeMetrics ? (
             <div className="flex-1 flex flex-col items-center justify-center p-10 text-center">
-              <h3 className="text-base font-semibold text-slate-900">
+              <h3 className="text-base font-semibold text-zinc-100">
                 Pilih atau Buat Catatan Baru
               </h3>
-              <p className="mt-1.5 text-sm text-slate-500 max-w-md">
-                Simpan ide produk, poin rapat, dan daftar tindak lanjut harian di satu tempat yang bersih tanpa tercampur dengan percakapan AI.
+              <p className="mt-1.5 text-sm text-zinc-400 max-w-md">
+                Simpan ide produk, poin rapat, dan daftar tindak lanjut harian
+                di satu tempat yang bersih tanpa tercampur dengan percakapan AI.
               </p>
               <button
                 type="button"
                 onClick={() => setCreateModalOpen(true)}
-                className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
                 Buat Catatan Baru
@@ -442,15 +489,16 @@ export function OperatorNotesView({
           ) : (
             <div className="flex-1 flex flex-col">
               {/* Editor Top Bar */}
-              <div className="p-4 border-b border-slate-200 bg-slate-50/60 space-y-3">
+              <div className="p-4 border-b border-white/10 bg-zinc-950/60 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs text-slate-500">
+                  <div className="flex items-center gap-2 text-xs text-zinc-400">
                     <span className="font-mono tabular-nums">
                       Diperbarui {activeNote.updatedAt}
                     </span>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono tabular-nums">
-                      {activeMetrics.wordCount} kata ({activeMetrics.charCount} karakter)
+                      {activeMetrics.wordCount} kata ({activeMetrics.charCount}{" "}
+                      karakter)
                     </span>
                   </div>
 
@@ -460,8 +508,8 @@ export function OperatorNotesView({
                       onClick={() => onTogglePin(activeNote.id)}
                       className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                         activeNote.pinned
-                          ? "bg-blue-50 text-blue-800 border border-blue-200"
-                          : "text-slate-700 bg-white border border-slate-200 hover:bg-slate-100"
+                          ? "bg-indigo-500/15 text-indigo-200 border border-indigo-400/30"
+                          : "text-zinc-200 bg-zinc-900 border border-white/10 hover:bg-zinc-800"
                       }`}
                     >
                       <Pin className="w-3.5 h-3.5" />
@@ -471,7 +519,7 @@ export function OperatorNotesView({
                     <button
                       type="button"
                       onClick={handleCopyMarkdown}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-zinc-200 bg-zinc-900 border border-white/10 hover:bg-zinc-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
                     >
                       <Copy className="w-3.5 h-3.5" />
                       Salin
@@ -480,7 +528,7 @@ export function OperatorNotesView({
                     <button
                       type="button"
                       onClick={handleDownloadSingleMd}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-zinc-200 bg-zinc-900 border border-white/10 hover:bg-zinc-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
                     >
                       <Download className="w-3.5 h-3.5" />
                       Unduh .md
@@ -490,7 +538,7 @@ export function OperatorNotesView({
                       type="button"
                       onClick={() => onDeleteNote(activeNote.id)}
                       aria-label={`Hapus catatan ${activeNote.title}`}
-                      className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                      className="p-1.5 text-zinc-400 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition-colors"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -511,7 +559,7 @@ export function OperatorNotesView({
                         onUpdateNote(activeNote.id, { title: e.target.value })
                       }
                       placeholder="Judul catatan..."
-                      className="w-full text-lg font-semibold text-slate-900 bg-transparent border-0 border-b border-transparent focus:border-blue-600 focus:outline-none pb-1"
+                      className="w-full text-lg font-semibold text-zinc-100 bg-transparent border-0 border-b border-transparent focus:border-indigo-500 focus:outline-none pb-1"
                     />
                   </div>
 
@@ -531,7 +579,7 @@ export function OperatorNotesView({
                             category: e.target.value as NoteCategory,
                           })
                         }
-                        className="w-full px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                        className="w-full px-2.5 py-1.5 text-xs font-medium bg-zinc-900 border border-white/10 rounded-lg text-zinc-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                       >
                         {(
                           Object.keys(NOTE_CATEGORY_LABELS) as NoteCategory[]
@@ -556,12 +604,51 @@ export function OperatorNotesView({
                             tags: parseTagsInput(e.target.value),
                           })
                         }
-                        placeholder="Tag dipisahkan koma (contoh: strategi, q4, klien)"
-                        className="w-full px-3 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                        placeholder="Tag dipisahkan koma (contoh: strategi, q4, arsitektur)"
+                        className="w-full px-3 py-1.5 text-xs font-mono bg-zinc-900 border border-white/10 rounded-lg text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                       />
                     </div>
                   </div>
                 </div>
+
+                {/* Manual One-Way Promotion to Project Capsule (Explicit Operator Action Only) */}
+                {projectCapsules.length > 0 && (
+                  <div className="pt-2.5 border-t border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <span className="text-xs text-zinc-400">
+                      Promosi manual satu arah ke Cortex (tanpa koneksi otomatis
+                      API):
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <label
+                        htmlFor="promote-capsule-select"
+                        className="sr-only"
+                      >
+                        Pilih Kapsul Proyek Tujuan
+                      </label>
+                      <select
+                        id="promote-capsule-select"
+                        value={effectiveCapsuleId}
+                        onChange={(e) => setTargetCapsuleId(e.target.value)}
+                        className="px-2.5 py-1.5 text-xs bg-zinc-900 border border-white/10 rounded-lg text-zinc-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 max-w-[210px] truncate"
+                      >
+                        {projectCapsules.map((cap) => (
+                          <option key={cap.id} value={cap.id}>
+                            {cap.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!activeNote.content.trim()}
+                        onClick={handlePromoteToCapsule}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-200 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-40"
+                      >
+                        <ArrowUpRight className="w-3.5 h-3.5" />
+                        Kirim Ringkasan ke Kapsul Proyek
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Body Textarea */}
@@ -577,18 +664,19 @@ export function OperatorNotesView({
                     onUpdateNote(activeNote.id, { content: e.target.value })
                   }
                   placeholder="Tulis ide bebas, hasil rapat, poin negosiasi, atau catatan harian Anda di sini..."
-                  className="w-full flex-1 min-h-[220px] text-sm leading-relaxed text-slate-800 bg-transparent resize-y focus:outline-none"
+                  className="w-full flex-1 min-h-[220px] text-sm leading-relaxed text-zinc-200 placeholder:text-zinc-500 bg-transparent resize-y focus:outline-none"
                 />
               </div>
 
               {/* Action Checklist Section */}
-              <div className="p-4 border-t border-slate-200 bg-slate-50/40 space-y-3">
+              <div className="p-4 border-t border-white/10 bg-zinc-950/60 space-y-3">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold text-slate-900">
+                  <h3 className="text-xs font-semibold text-zinc-200">
                     Daftar Tindak Lanjut & Checklist Ide
                   </h3>
-                  <span className="text-xs font-mono tabular-nums text-slate-500">
-                    {activeMetrics.completedTasks}/{activeMetrics.totalTasks} selesai
+                  <span className="text-xs font-mono tabular-nums text-zinc-400">
+                    {activeMetrics.completedTasks}/{activeMetrics.totalTasks}{" "}
+                    selesai
                   </span>
                 </div>
 
@@ -597,20 +685,20 @@ export function OperatorNotesView({
                     {activeNote.checklist.map((item) => (
                       <div
                         key={item.id}
-                        className="flex items-center justify-between gap-2 py-1 px-2.5 bg-white border border-slate-200/80 rounded-lg"
+                        className="flex items-center justify-between gap-2 py-1.5 px-2.5 bg-zinc-900 border border-white/10 rounded-lg"
                       >
-                        <label className="flex items-center gap-2.5 text-xs text-slate-800 cursor-pointer min-w-0 flex-1">
+                        <label className="flex items-center gap-2.5 text-xs text-zinc-200 cursor-pointer min-w-0 flex-1">
                           <input
                             type="checkbox"
                             checked={item.done}
                             onChange={() =>
                               onToggleChecklistItem(activeNote.id, item.id)
                             }
-                            className="rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
+                            className="rounded border-white/20 bg-zinc-950 text-indigo-500 focus:ring-indigo-500 shrink-0"
                           />
                           <span
                             className={`truncate ${
-                              item.done ? "line-through text-slate-400" : ""
+                              item.done ? "line-through text-zinc-500" : ""
                             }`}
                           >
                             {item.text}
@@ -622,7 +710,7 @@ export function OperatorNotesView({
                             onRemoveChecklistItem(activeNote.id, item.id)
                           }
                           aria-label={`Hapus item checklist ${item.text}`}
-                          className="p-1 text-slate-400 hover:text-red-600 rounded shrink-0"
+                          className="p-1 text-zinc-500 hover:text-rose-400 rounded shrink-0"
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>
@@ -644,12 +732,12 @@ export function OperatorNotesView({
                     value={newChecklistText}
                     onChange={(e) => setNewChecklistText(e.target.value)}
                     placeholder="Tambahkan poin tindak lanjut baru..."
-                    className="flex-1 min-w-0 px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    className="flex-1 min-w-0 px-3 py-1.5 text-xs bg-zinc-900 border border-white/10 rounded-lg text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                   <button
                     type="submit"
                     disabled={!newChecklistText.trim()}
-                    className="px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-40"
+                    className="px-3 py-1.5 text-xs font-medium text-zinc-200 bg-zinc-800 border border-white/10 hover:bg-zinc-700 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-40"
                   >
                     Tambah Item
                   </button>
@@ -708,26 +796,27 @@ function CreateNoteModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="create-note-dialog-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 overflow-y-auto"
     >
-      <div className="bg-white border border-slate-200 rounded-xl max-w-lg w-full p-6 space-y-4 my-8">
+      <div className="bg-zinc-900 border border-white/10 rounded-xl max-w-lg w-full p-6 space-y-4 my-8">
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2
               id="create-note-dialog-title"
-              className="text-base font-semibold text-slate-900"
+              className="text-base font-semibold text-zinc-100"
             >
               Buat Catatan & Ide Baru
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Tersimpan lokal di perangkat Anda, sepenuhnya terpisah dari konteks akun Muse AI.
+            <p className="text-xs text-zinc-400 mt-0.5">
+              Tersimpan lokal di perangkat Anda, sepenuhnya terpisah dari
+              konteks akun Muse AI.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Tutup dialog catatan baru"
-            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg"
+            className="p-1.5 text-zinc-400 hover:text-zinc-100 rounded-lg"
           >
             <X className="w-4 h-4" />
           </button>
@@ -737,7 +826,7 @@ function CreateNoteModal({
           <div>
             <label
               htmlFor="new-note-title"
-              className="block text-xs font-medium text-slate-700 mb-1"
+              className="block text-xs font-medium text-zinc-300 mb-1"
             >
               Judul Catatan
             </label>
@@ -747,7 +836,7 @@ function CreateNoteModal({
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="Contoh: Ide Bundel Layanan Klien Kuartal Depan"
-              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="w-full px-3 py-2 text-sm bg-zinc-950 border border-white/10 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
           </div>
 
@@ -755,7 +844,7 @@ function CreateNoteModal({
             <div>
               <label
                 htmlFor="new-note-category"
-                className="block text-xs font-medium text-slate-700 mb-1"
+                className="block text-xs font-medium text-zinc-300 mb-1"
               >
                 Kategori
               </label>
@@ -763,7 +852,7 @@ function CreateNoteModal({
                 id="new-note-category"
                 value={category}
                 onChange={(e) => setCategory(e.target.value as NoteCategory)}
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full px-3 py-2 text-sm bg-zinc-950 border border-white/10 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
               >
                 {(Object.keys(NOTE_CATEGORY_LABELS) as NoteCategory[]).map(
                   (cat) => (
@@ -778,7 +867,7 @@ function CreateNoteModal({
             <div>
               <label
                 htmlFor="new-note-tags"
-                className="block text-xs font-medium text-slate-700 mb-1"
+                className="block text-xs font-medium text-zinc-300 mb-1"
               >
                 Tag (Opsional)
               </label>
@@ -788,7 +877,7 @@ function CreateNoteModal({
                 value={tagsRaw}
                 onChange={(e) => setTagsRaw(e.target.value)}
                 placeholder="produk, riset, pribadi"
-                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full px-3 py-2 text-sm font-mono bg-zinc-950 border border-white/10 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
             </div>
           </div>
@@ -796,7 +885,7 @@ function CreateNoteModal({
           <div>
             <label
               htmlFor="new-note-content"
-              className="block text-xs font-medium text-slate-700 mb-1"
+              className="block text-xs font-medium text-zinc-300 mb-1"
             >
               Isi Catatan / Uraian Ide
             </label>
@@ -806,27 +895,27 @@ function CreateNoteModal({
               value={content}
               onChange={(e) => setContent(e.target.value)}
               placeholder="Catat poin utama ide, inspirasi, atau pengingat di sini..."
-              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="w-full px-3 py-2 text-sm bg-zinc-950 border border-white/10 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
           </div>
 
           {formError && (
-            <p role="alert" className="text-xs text-red-600">
+            <p role="alert" className="text-xs text-rose-400">
               {formError}
             </p>
           )}
 
-          <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/10">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="px-4 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               Batal
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="px-4 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               Simpan Catatan
             </button>

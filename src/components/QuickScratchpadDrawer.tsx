@@ -38,8 +38,9 @@ export function QuickScratchpadDrawer({
 
   if (!open) return null;
 
-  const effectiveTargetId =
-    notes.some((n) => n.id === targetNoteId) ? targetNoteId : notes[0]?.id ?? "";
+  const effectiveTargetId = notes.some((n) => n.id === targetNoteId)
+    ? targetNoteId
+    : notes[0]?.id ?? "";
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -83,29 +84,30 @@ export function QuickScratchpadDrawer({
       className="fixed inset-0 z-50 flex justify-end"
     >
       <div
-        className="fixed inset-0 bg-slate-900/35"
+        className="fixed inset-0 bg-black/65"
         onClick={onClose}
         aria-hidden="true"
       />
 
-      <aside className="relative z-10 w-full max-w-md bg-white border-l border-slate-200 h-full flex flex-col">
-        <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-3">
+      <aside className="relative z-10 w-full max-w-md bg-zinc-950 border-l border-white/10 h-full flex flex-col">
+        <div className="px-5 py-4 border-b border-white/10 flex items-start justify-between gap-3">
           <div>
             <h2
               id="scratchpad-drawer-title"
-              className="text-sm font-semibold text-slate-900"
+              className="text-sm font-semibold text-zinc-100"
             >
               Buku Catatan Cepat (Di Luar Konteks AI)
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Catat ide mendadak sambil membuka tab web atau sesi tanpa berpindah halaman.
+            <p className="text-xs text-zinc-400 mt-0.5">
+              Catat ide mendadak sambil membuka tab web atau sesi tanpa
+              berpindah halaman.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Tutup buku catatan cepat"
-            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg"
+            className="p-1.5 text-zinc-400 hover:text-zinc-100 rounded-lg"
           >
             <X className="w-4 h-4" />
           </button>
@@ -115,12 +117,12 @@ export function QuickScratchpadDrawer({
           <form
             onSubmit={handleSubmit}
             noValidate
-            className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3"
+            className="bg-zinc-900/75 border border-white/10 rounded-xl p-4 space-y-3"
           >
             <div
               role="group"
               aria-label="Mode pencatatan cepat"
-              className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg w-full"
+              className="inline-flex items-center gap-1 p-1 bg-zinc-950 border border-white/10 rounded-lg w-full"
             >
               <button
                 type="button"
@@ -130,8 +132,8 @@ export function QuickScratchpadDrawer({
                 }}
                 className={`flex-1 py-1.5 px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                   mode === "new"
-                    ? "bg-white text-slate-900 shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
+                    ? "bg-zinc-800 text-zinc-100"
+                    : "text-zinc-400 hover:text-zinc-200"
                 }`}
               >
                 Ide Baru
@@ -145,8 +147,8 @@ export function QuickScratchpadDrawer({
                 }}
                 className={`flex-1 py-1.5 px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap disabled:opacity-40 ${
                   mode === "append"
-                    ? "bg-white text-slate-900 shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
+                    ? "bg-zinc-800 text-zinc-100"
+                    : "text-zinc-400 hover:text-zinc-200"
                 }`}
               >
                 Tambah ke Catatan Ada
@@ -165,7 +167,7 @@ export function QuickScratchpadDrawer({
                     value={quickTitle}
                     onChange={(e) => setQuickTitle(e.target.value)}
                     placeholder="Judul singkat (opsional)..."
-                    className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    className="w-full px-3 py-1.5 text-xs bg-zinc-950 border border-white/10 text-zinc-100 placeholder:text-zinc-500 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div className="sm:col-span-5">
@@ -178,7 +180,7 @@ export function QuickScratchpadDrawer({
                     onChange={(e) =>
                       setQuickCategory(e.target.value as NoteCategory)
                     }
-                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    className="w-full px-2.5 py-1.5 text-xs bg-zinc-950 border border-white/10 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   >
                     {(
                       Object.keys(NOTE_CATEGORY_LABELS) as NoteCategory[]
@@ -194,7 +196,7 @@ export function QuickScratchpadDrawer({
               <div>
                 <label
                   htmlFor="quick-append-target"
-                  className="block text-xs font-medium text-slate-700 mb-1"
+                  className="block text-xs font-medium text-zinc-300 mb-1"
                 >
                   Pilih Catatan Tujuan
                 </label>
@@ -202,7 +204,7 @@ export function QuickScratchpadDrawer({
                   id="quick-append-target"
                   value={effectiveTargetId}
                   onChange={(e) => setTargetNoteId(e.target.value)}
-                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="w-full px-2.5 py-1.5 text-xs bg-zinc-950 border border-white/10 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 >
                   {notes.map((n) => (
                     <option key={n.id} value={n.id}>
@@ -223,12 +225,12 @@ export function QuickScratchpadDrawer({
                 value={quickBody}
                 onChange={(e) => setQuickBody(e.target.value)}
                 placeholder="Ketik ide, kutipan menarik, atau pengingat tindak lanjut di sini..."
-                className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full px-3 py-2 text-xs bg-zinc-950 border border-white/10 rounded-lg text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
             </div>
 
             {errorMsg && (
-              <p role="alert" className="text-xs text-red-600">
+              <p role="alert" className="text-xs text-rose-400">
                 {errorMsg}
               </p>
             )}
@@ -236,7 +238,7 @@ export function QuickScratchpadDrawer({
             {savedBanner && (
               <div
                 role="status"
-                className="flex items-center gap-1.5 text-xs text-emerald-700 font-medium"
+                className="flex items-center gap-1.5 text-xs text-emerald-300 font-medium"
               >
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                 <span>{savedBanner}</span>
@@ -245,7 +247,7 @@ export function QuickScratchpadDrawer({
 
             <button
               type="submit"
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap"
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
               {mode === "new" ? "Simpan ke Catatan Pribadi" : "Tambahkan Poin"}
@@ -255,13 +257,13 @@ export function QuickScratchpadDrawer({
           {/* Recent / Pinned Notes Quick List */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
-              <h3 className="text-xs font-semibold text-slate-800">
+              <h3 className="text-xs font-semibold text-zinc-200">
                 Catatan Terbaru & Disematkan ({notes.length})
               </h3>
               <button
                 type="button"
                 onClick={() => onOpenFullNotesView()}
-                className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 whitespace-nowrap"
+                className="inline-flex items-center gap-1 text-xs font-medium text-indigo-300 hover:text-indigo-200 whitespace-nowrap"
               >
                 Buka Studio Catatan
                 <ExternalLink className="w-3 h-3" />
@@ -269,31 +271,33 @@ export function QuickScratchpadDrawer({
             </div>
 
             {notes.length === 0 ? (
-              <p className="text-xs text-slate-500 py-4 text-center">
+              <p className="text-xs text-zinc-500 py-4 text-center">
                 Belum ada catatan tersimpan.
               </p>
             ) : (
-              <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
+              <div className="divide-y divide-white/10 border border-white/10 rounded-xl overflow-hidden bg-zinc-900/60">
                 {notes.slice(0, 4).map((n) => (
                   <button
                     key={n.id}
                     type="button"
                     onClick={() => onOpenFullNotesView(n.id)}
-                    className="w-full text-left p-3 bg-white hover:bg-slate-50 transition-colors"
+                    className="w-full text-left p-3 hover:bg-zinc-800/70 transition-colors"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-slate-900 truncate">
+                      <span className="text-xs font-semibold text-zinc-100 truncate">
                         {n.title}
                       </span>
                       {n.pinned && (
-                        <Pin className="w-3 h-3 text-blue-600 shrink-0" />
+                        <Pin className="w-3 h-3 text-indigo-400 shrink-0" />
                       )}
                     </div>
-                    <p className="text-[11px] text-slate-600 line-clamp-2 mt-1">
+                    <p className="text-[11px] text-zinc-400 line-clamp-2 mt-1">
                       {n.content}
                     </p>
-                    <div className="mt-1.5 flex items-center gap-1.5 text-[10px] text-slate-400">
-                      <span>{NOTE_CATEGORY_LABELS[n.category]}</span>
+                    <div className="mt-1.5 flex items-center gap-1.5 text-[10px] text-zinc-500">
+                      <span className="text-zinc-400">
+                        {NOTE_CATEGORY_LABELS[n.category]}
+                      </span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">
                         {n.updatedAt}
