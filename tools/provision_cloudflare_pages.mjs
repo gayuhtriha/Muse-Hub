@@ -5,6 +5,8 @@
  * and hard-blocks the TriCore Nexus Cortex Cloudflare account (35a5d74f4845499ab47261bccb42c1fc).
  */
 import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 
 const FORBIDDEN_CF_ACCOUNT = "35a5d74f4845499ab47261bccb42c1fc";
 const PAGES_PROJECT = process.env.CLOUDFLARE_PAGES_PROJECT || "musehub-studio";
@@ -13,8 +15,8 @@ let CF_ACCOUNT_ID = (process.env.CLOUDFLARE_ACCOUNT_ID || "").trim();
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || "").trim();
 const GEMINI_MODEL = (process.env.GEMINI_MODEL || "gemini-2.5-flash").trim();
 
-async function cfApi(method, path, body) {
-  const res = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
+async function cfApi(method, apiPath, body) {
+  const res = await fetch(`https://api.cloudflare.com/client/v4${apiPath}`, {
     method,
     headers: {
       Authorization: `Bearer ${CF_TOKEN}`,
@@ -34,7 +36,6 @@ async function main() {
     return;
   }
 
-  // Auto-discover non-forbidden WA Content Factory Cloudflare account if CLOUDFLARE_ACCOUNT_ID is omitted
   if (!CF_ACCOUNT_ID) {
     const { status, data } = await cfApi("GET", "/accounts?per_page=50");
     if (status === 200 && Array.isArray(data.result)) {
@@ -57,7 +58,9 @@ async function main() {
     );
   }
 
-  console.log(`[1/4] Provisioning Cloudflare KV namespace MUSEHUB_KV for ${PAGES_PROJECT}...`);
+  console.log(
+    `[1/4] Provisioning Cloudflare KV namespace MUSEHUB_KV for ${PAGES_PROJECT}...`
+  );
   let kvNamespaceId = "";
   const kvList = await cfApi(
     "GET",
@@ -79,7 +82,9 @@ async function main() {
   }
   console.log(`      MUSEHUB_KV ready: ${Boolean(kvNamespaceId)}`);
 
-  console.log(`[2/4] Ensuring Cloudflare Pages project '${PAGES_PROJECT}' exists...`);
+  console.log(
+    `[2/4] Ensuring Cloudflare Pages project '${PAGES_PROJECT}' exists...`
+  );
   const projCheck = await cfApi(
     "GET",
     `/accounts/${CF_ACCOUNT_ID}/pages/projects/${PAGES_PROJECT}`
@@ -100,7 +105,9 @@ async function main() {
     }
   }
 
-  console.log("[3/4] Binding MUSEHUB_KV and GEMINI_API_KEY onto Pages environments...");
+  console.log(
+    "[3/4] Binding MUSEHUB_KV onto Pages environments & ephemeral wrangler.toml..."
+  );
   const envCfg = {};
   if (kvNamespaceId) {
     envCfg.kv_namespaces = { MUSEHUB_KV: { namespace_id: kvNamespaceId } };
@@ -125,34 +132,62 @@ async function main() {
     console.log(`      Bindings update HTTP status: ${patchRes.status}`);
   }
 
-  console.log(`[4/4] Deploying dist/ + functions/ to https://${PAGES_PROJECT}.pages.dev ...`);
-  const proc = spawnSync(
-    "npx",
-    [
-      "--yes",
-      "wrangler@3.99.0",
-      "pages",
-      "deploy",
-      "dist",
-      "--project-name",
-      PAGES_PROJECT,
-      "--branch",
-      "main",
-      "--commit-dirty=true",
-    ],
-    {
-      stdio: "inherit",
-      env: {
-        ...process.env,
-        CLOUDFLARE_API_TOKEN: CF_TOKEN,
-        CLOUDFLARE_ACCOUNT_ID: CF_ACCOUNT_ID,
-        CI: "true",
-      },
-    }
-  );
+  const wranglerPath = path.resolve(process.cwd(), "wrangler.toml");
+  const originalWrangler = fs.existsSync(wranglerPath)
+    ? fs.readFileSync(wranglerPath, "utf-8")
+    : null;
 
-  if (proc.status !== 0) {
-    process.exit(proc.status || 1);
+  if (kvNamespaceId) {
+    const runtimeWrangler = [
+      `name = "${PAGES_PROJECT}"`,
+      `pages_build_output_dir = "dist"`,
+      `compatibility_date = "2025-03-01"`,
+      ``,
+      `[[kv_namespaces]]`,
+      `binding = "MUSEHUB_KV"`,
+      `id = "${kvNamespaceId}"`,
+      `preview_id = "${kvNamespaceId}"`,
+      ``,
+    ].join("\n");
+    fs.writeFileSync(wranglerPath, runtimeWrangler, "utf-8");
+  }
+
+  try {
+    console.log(
+      `[4/4] Deploying dist/ + functions/ to https://${PAGES_PROJECT}.pages.dev ...`
+    );
+    const proc = spawnSync(
+      "npx",
+      [
+        "--yes",
+        "wrangler@3.99.0",
+        "pages",
+        "deploy",
+        "dist",
+        "--project-name",
+        PAGES_PROJECT,
+        "--branch",
+        "main",
+        "--commit-dirty=true",
+      ],
+      {
+        stdio: "inherit",
+        env: {
+          ...process.env,
+          CLOUDFLARE_API_TOKEN: CF_TOKEN,
+          CLOUDFLARE_ACCOUNT_ID: CF_ACCOUNT_ID,
+          CI: "true",
+        },
+      }
+    );
+
+    if (proc.status !== 0) {
+      process.exit(proc.status || 1);
+    }
+  } finally {
+    if (originalWrangler !== null) {
+      fs.writeFileSync(wranglerPath, originalWrangler, "utf-8");
+    }
   }
 }
 
