@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "include": [
+    "/api/*",
+    "/muse-web/*",
+    "/_next/*",
+    "/images/*",
+    "/videos/*",
+    "/fonts/*",
+    "/i18n/*"
+  ],
+  "exclude": [
+    "/assets/*",
+    "/src/assets/*"
+  ]
+}
