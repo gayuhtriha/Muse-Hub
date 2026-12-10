@@ -594,6 +594,80 @@ export function buildContainerHeadShim(
     if (dest && dest !== rawAction) form.setAttribute("action", dest);
   }, true);
 
+  window.addEventListener("message", function(ev) {
+    if (ev.origin !== window.location.origin) return;
+    var msg = ev.data;
+    if (!msg || typeof msg !== "object" || msg.containerId !== CFG.containerId) return;
+
+    if (msg.type === "MUSEHUB_INJECT_PROMPT") {
+      var text = String(msg.text || "");
+      var input = document.querySelector("textarea:not([readonly]):not([disabled])") ||
+                  document.querySelector("[contenteditable='true']") ||
+                  document.querySelector("div[role='textbox']");
+      var ok = false;
+      if (input && text) {
+        try {
+          input.focus();
+          if (input.tagName === "TEXTAREA" || input.tagName === "INPUT") {
+            var proto = input.tagName === "TEXTAREA" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+            var desc = Object.getOwnPropertyDescriptor(proto, "value");
+            if (desc && desc.set) {
+              desc.set.call(input, text);
+            } else {
+              input.value = text;
+            }
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+            input.dispatchEvent(new Event("change", { bubbles: true }));
+            ok = true;
+          } else {
+            input.textContent = text;
+            input.dispatchEvent(new InputEvent("input", { bubbles: true, data: text }));
+            ok = true;
+          }
+        } catch (e) {}
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({
+          type: "MUSEHUB_INJECT_RESULT",
+          containerId: CFG.containerId,
+          ok: ok
+        }, window.location.origin);
+      }
+    }
+
+    if (msg.type === "MUSEHUB_PULL_LAST_OUTPUT") {
+      var pulled = "";
+      try {
+        var sel = window.getSelection ? String(window.getSelection()).trim() : "";
+        if (sel && sel.length >= 4) {
+          pulled = sel;
+        } else {
+          var nodes = document.querySelectorAll("[data-message-author-role='assistant'], .prose, article, main pre, [class*='markdown'], [class*='message']");
+          for (var k = nodes.length - 1; k >= 0; k--) {
+            var t = (nodes[k].innerText || nodes[k].textContent || "").trim();
+            if (t.length >= 20) {
+              pulled = t;
+              break;
+            }
+          }
+          if (!pulled && document.body) {
+            var rootMain = document.querySelector("main") || document.body;
+            pulled = (rootMain.innerText || "").trim();
+          }
+        }
+      } catch (e) {}
+      pulled = pulled.slice(-5800);
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({
+          type: "MUSEHUB_PULL_RESULT",
+          containerId: CFG.containerId,
+          ok: Boolean(pulled),
+          text: pulled
+        }, window.location.origin);
+      }
+    }
+  });
+
   if (document.currentScript && document.currentScript.parentNode) {
     document.currentScript.parentNode.removeChild(document.currentScript);
   }
@@ -721,19 +795,18 @@ export interface GeminiEdgeGenerateOptions {
   responseSchema?: Record<string, unknown>;
 }
 
-/**
- * Zero-API-Key Deterministic Fallback for MuseHub Studio:
- * Allows MuseHub Studio to run 100% standalone ($0, zero GEMINI_API_KEY needed)
- * by deterministically extracting structured Shared Cortex capsules and formatting
- * inter-container handoff notes directly from Muse AI web transcripts.
- */
 export function buildStandaloneDeterministicOutput(
   opts: GeminiEdgeGenerateOptions
 ): string {
   const cleanLines = opts.contents
     .split(/\r?\n/)
     .map((l) => l.trim())
-    .filter((l) => l.length > 0 && !l.startsWith("Konteks Akun") && !l.startsWith("Transkrip / Output"));
+    .filter(
+      (l) =>
+        l.length > 0 &&
+        !l.startsWith("Konteks Akun") &&
+        !l.startsWith("Transkrip / Output")
+    );
 
   if (opts.responseMimeType === "application/json") {
     const headingLine =
@@ -757,7 +830,10 @@ export function buildStandaloneDeterministicOutput(
     const lessonSlice = bullets.slice(6, 9);
 
     const toBullets = (arr: string[], fallback: string, cap: number) =>
-      (arr.length > 0 ? arr.map((item) => `- ${item}`).join("\n") : fallback).slice(0, cap);
+      (arr.length > 0
+        ? arr.map((item) => `- ${item}`).join("\n")
+        : fallback
+      ).slice(0, cap);
 
     return JSON.stringify({
       suggestedName,
@@ -783,7 +859,7 @@ export function buildStandaloneDeterministicOutput(
   const latestDirective =
     cleanLines[cleanLines.length - 1]?.slice(0, 420) ||
     "Lanjutkan eksekusi pada tab web Muse AI aktif.";
-  return `[Mode Mandiri Tanpa API Eksternal] Paket instruksi tercatat di konsol kontainer:\n- Fokus: ${latestDirective}\n- Gunakan tombol Salin Context Handshake / AGENTS.md + STATE.json untuk menempelkan konteks penuh langsung ke tab web muse.ai akun terkait.`;
+  return `[Mode Mandiri Tanpa API Eksternal] Paket instruksi tercatat di konsol kontainer:\n- Fokus: ${latestDirective}\n- Gunakan tombol Suntikkan ke Chat / Salin Context Handshake untuk menempelkan konteks penuh langsung ke tab web muse.ai akun terkait.`;
 }
 
 export async function generateGeminiContentEdge(

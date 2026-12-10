@@ -11,6 +11,9 @@
   ],
   "exclude": [
     "/assets/*",
-    "/src/assets/*"
+    "/src/assets/*",
+    "/manifest.webmanifest",
+    "/icon.svg",
+    "/sw.js"
   ]
 }

@@ -213,7 +213,7 @@ test("production initial workspace state is 100% clean with zero dummy records a
         {
           id: "ep-seed-1",
           containerId: "CTR-03",
-          accountName: "Citra Wijaya",
+          accountName: "Legacy Seed",
           decisionSummary: "Dummy",
           timestamp: "09:00",
         },

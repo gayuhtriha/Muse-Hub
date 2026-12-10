@@ -8,11 +8,15 @@ import {
   FileText,
   Globe,
   LayoutGrid,
+  Lock,
   NotebookPen,
   Plus,
   Search,
+  Settings,
+  Sparkles,
   Users,
   X,
+  Zap,
 } from "lucide-react";
 import type { MuseAccount } from "../utils/museWorkspaceLogic";
 import type { SharedCortexState } from "../utils/sharedCortexLogic";
@@ -20,6 +24,11 @@ import {
   buildMuseWebBootstrapMarkdown,
   copyTextSafely,
 } from "../utils/sharedCortexLogic";
+import type { PromptTemplate } from "../utils/v52FeaturesLogic";
+import {
+  PROMPT_CATEGORY_LABELS,
+  renderPromptTemplate,
+} from "../utils/v52FeaturesLogic";
 
 export type CommandTargetSection =
   | "browser"
@@ -32,13 +41,18 @@ export type CommandTargetSection =
 interface CommandPaletteModalProps {
   open: boolean;
   accounts: MuseAccount[];
+  activeAccount: MuseAccount | null;
   sharedCortex: SharedCortexState;
+  promptTemplates: PromptTemplate[];
   onClose: () => void;
   onNavigateSection: (section: CommandTargetSection) => void;
   onJumpToBrowserTab: (accountId: string) => void;
   onJumpToWorkspaceAccount: (accountId: string) => void;
   onOpenQuickScratchpad: () => void;
   onOpenNewAccountModal: () => void;
+  onOpenSettingsModal: (tab?: "security" | "sync" | "prompts") => void;
+  onTriggerQuotaFailover: () => void;
+  onInjectPromptToActiveTab: (text: string) => void;
 }
 
 interface CommandActionItem {
@@ -47,20 +61,38 @@ interface CommandActionItem {
   label: string;
   sublabel: string;
   keywords: string;
-  icon: "browser" | "workspace" | "bridge" | "cortex" | "notes" | "accounts" | "copy" | "plus" | "scratchpad";
+  icon:
+    | "browser"
+    | "workspace"
+    | "bridge"
+    | "cortex"
+    | "notes"
+    | "accounts"
+    | "copy"
+    | "plus"
+    | "scratchpad"
+    | "settings"
+    | "failover"
+    | "prompt"
+    | "lock";
   run: () => void | Promise<void>;
 }
 
 export function CommandPaletteModal({
   open,
   accounts,
+  activeAccount,
   sharedCortex,
+  promptTemplates,
   onClose,
   onNavigateSection,
   onJumpToBrowserTab,
   onJumpToWorkspaceAccount,
   onOpenQuickScratchpad,
   onOpenNewAccountModal,
+  onOpenSettingsModal,
+  onTriggerQuotaFailover,
+  onInjectPromptToActiveTab,
 }: CommandPaletteModalProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -77,6 +109,68 @@ export function CommandPaletteModal({
   }, [open]);
 
   const allItems = useMemo<CommandActionItem[]>(() => {
+    const quickItems: CommandActionItem[] = [
+      {
+        id: "act-failover",
+        group: "Otomasi Produksi v5.2",
+        label: "Limit Kuota → Oper Estafet ke Akun Berikutnya (Hot-Swap Failover)",
+        sublabel:
+          "Tandai tab aktif Cooldown 3 Jam, bangunkan kontainer segar berikutnya, & suntikkan paket konteks",
+        keywords: "failover kuota habis limit cooldown oper akun berikutnya",
+        icon: "failover",
+        run: () => {
+          onClose();
+          onTriggerQuotaFailover();
+        },
+      },
+      {
+        id: "act-settings-pin",
+        group: "Otomasi Produksi v5.2",
+        label: "Pengaturan PIN Keamanan Edge & Cloud Sync KV",
+        sublabel: "Atur/ubah PIN akses, sinkronisasi MUSEHUB_KV lintas perangkat, & instalasi PWA",
+        keywords: "pengaturan settings pin keamanan password cloud sync kv pwa",
+        icon: "settings",
+        run: () => {
+          onClose();
+          onOpenSettingsModal("security");
+        },
+      },
+      {
+        id: "act-settings-prompts",
+        group: "Otomasi Produksi v5.2",
+        label: "Kelola Pustaka Prompt Vault",
+        sublabel: `Tambah atau ubah ${promptTemplates.length} template prompt lintas kontainer`,
+        keywords: "prompt vault template pustaka",
+        icon: "prompt",
+        run: () => {
+          onClose();
+          onOpenSettingsModal("prompts");
+        },
+      },
+    ];
+
+    const promptVaultItems: CommandActionItem[] = promptTemplates.map((tpl) => ({
+      id: `vault-${tpl.id}`,
+      group: "Prompt Vault (1-Klik Suntikkan ke Tab Aktif)",
+      label: `${tpl.title}`,
+      sublabel: `${PROMPT_CATEGORY_LABELS[tpl.category]}${
+        activeAccount ? ` → Suntikkan ke ${activeAccount.containerId}` : " → Salin ke Papan Klip"
+      }`,
+      keywords: `prompt vault ${tpl.title} ${tpl.category} ${tpl.description} suntik inject`,
+      icon: "prompt",
+      run: async () => {
+        const rendered = renderPromptTemplate(tpl, activeAccount, sharedCortex);
+        onInjectPromptToActiveTab(rendered);
+        await copyTextSafely(rendered);
+        setCopiedFeedback(
+          activeAccount
+            ? `Prompt "${tpl.title}" disuntikkan ke ${activeAccount.containerId} & disalin.`
+            : `Prompt "${tpl.title}" disalin ke papan klip.`
+        );
+        setTimeout(() => onClose(), 700);
+      },
+    }));
+
     const navItems: CommandActionItem[] = [
       {
         id: "nav-browser",
@@ -142,7 +236,7 @@ export function CommandPaletteModal({
         id: "nav-notes",
         group: "Navigasi Ruang Kendali",
         label: "Buka Studio Catatan & Ide Pribadi",
-        sublabel: "Catatan lokal operator (terisolasi dari konteks AI) & ekspor JSON",
+        sublabel: "Catatan lokal operator & ekspor JSON",
         keywords: "catatan ide notes markdown backup json",
         icon: "notes",
         run: () => {
@@ -224,6 +318,8 @@ export function CommandPaletteModal({
     }));
 
     return [
+      ...quickItems,
+      ...promptVaultItems,
       ...navItems,
       ...tabJumpItems,
       ...sessionJumpItems,
@@ -231,13 +327,18 @@ export function CommandPaletteModal({
     ];
   }, [
     accounts,
+    activeAccount,
     sharedCortex,
+    promptTemplates,
     onClose,
     onNavigateSection,
     onJumpToBrowserTab,
     onJumpToWorkspaceAccount,
     onOpenQuickScratchpad,
     onOpenNewAccountModal,
+    onOpenSettingsModal,
+    onTriggerQuotaFailover,
+    onInjectPromptToActiveTab,
   ]);
 
   const filteredItems = useMemo(() => {
@@ -290,6 +391,10 @@ export function CommandPaletteModal({
 
   const renderIcon = (kind: CommandActionItem["icon"]) => {
     const cls = "w-4 h-4 text-zinc-400 shrink-0";
+    if (kind === "failover") return <Zap className="w-4 h-4 text-amber-400 shrink-0" />;
+    if (kind === "prompt") return <Sparkles className="w-4 h-4 text-indigo-400 shrink-0" />;
+    if (kind === "settings") return <Settings className={cls} />;
+    if (kind === "lock") return <Lock className={cls} />;
     if (kind === "browser") return <Globe className={cls} />;
     if (kind === "workspace") return <LayoutGrid className={cls} />;
     if (kind === "bridge") return <ArrowRightLeft className={cls} />;
@@ -301,44 +406,37 @@ export function CommandPaletteModal({
     return <Plus className={cls} />;
   };
 
+  let lastGroup = "";
+
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-labelledby="command-palette-title"
+      aria-label="Palet Perintah Cepat MuseHub"
       onKeyDown={handleKeyDown}
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/70 backdrop-blur-sm p-4 pt-16 sm:pt-24"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/75 backdrop-blur-sm p-4 pt-16 sm:pt-24"
     >
       <div
         className="fixed inset-0"
         onClick={onClose}
         aria-hidden="true"
       />
-      <div className="relative z-10 w-full max-w-xl bg-zinc-900 border border-white/15 rounded-xl overflow-hidden shadow-2xl">
-        <h2 id="command-palette-title" className="sr-only">
-          Palet Perintah Cepat MuseHub
-        </h2>
-
-        {/* Search Input Header */}
-        <div className="flex items-center gap-3 px-4 py-3.5 border-b border-white/10">
-          <Search className="w-4 h-4 text-indigo-400 shrink-0" />
-          <label htmlFor="command-palette-input" className="sr-only">
-            Cari perintah, kontainer CTR-XX, atau kapsul proyek
-          </label>
+      <div className="relative z-10 w-full max-w-xl bg-zinc-900 border border-white/15 rounded-xl overflow-hidden">
+        <div className="px-4 py-3 border-b border-white/10 flex items-center gap-3">
+          <Search className="w-4 h-4 text-zinc-400 shrink-0" />
           <input
             ref={inputRef}
-            id="command-palette-input"
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Ketik CTR-01, nama akun, salin bootstrap, atau halaman tujuan..."
-            className="flex-1 min-w-0 bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+            placeholder="Ketik perintah, template Prompt Vault, akun CTR-XX, atau failover..."
+            className="flex-1 bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
           />
           <button
             type="button"
             onClick={onClose}
             aria-label="Tutup palet perintah"
-            className="p-1 text-zinc-400 hover:text-zinc-100 rounded-md"
+            className="p-1 text-zinc-400 hover:text-zinc-100 rounded"
           >
             <X className="w-4 h-4" />
           </button>
@@ -347,29 +445,28 @@ export function CommandPaletteModal({
         {copiedFeedback && (
           <div
             role="status"
-            className="px-4 py-2.5 bg-emerald-500/15 border-b border-emerald-500/30 text-xs text-emerald-200 flex items-center gap-2"
+            className="px-4 py-2.5 bg-emerald-500/15 border-b border-emerald-400/30 text-xs text-emerald-200 flex items-center gap-2"
           >
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
             <span>{copiedFeedback}</span>
           </div>
         )}
 
-        {/* Filtered Action List */}
-        <div className="max-h-[390px] overflow-y-auto p-2 space-y-1">
+        <div className="max-h-96 overflow-y-auto p-2 space-y-1">
           {filteredItems.length === 0 ? (
             <div className="py-10 text-center text-xs text-zinc-500">
-              Tidak ditemukan perintah atau kontainer yang cocok dengan &ldquo;{query}&rdquo;.
+              Tidak ada perintah atau template prompt yang cocok.
             </div>
           ) : (
             filteredItems.map((item, idx) => {
-              const isActive = idx === activeIndex;
-              const prevGroup = idx > 0 ? filteredItems[idx - 1].group : null;
-              const showGroupHeading = item.group !== prevGroup;
+              const showGroupHeader = item.group !== lastGroup;
+              lastGroup = item.group;
+              const isFocused = idx === activeIndex;
 
               return (
                 <div key={item.id}>
-                  {showGroupHeading && (
-                    <div className="px-2.5 pt-2 pb-1 text-[11px] font-medium text-zinc-500">
+                  {showGroupHeader && (
+                    <div className="px-3 pt-2.5 pb-1 text-[11px] font-semibold text-zinc-500">
                       {item.group}
                     </div>
                   )}
@@ -378,14 +475,14 @@ export function CommandPaletteModal({
                     onMouseEnter={() => setActiveIndex(idx)}
                     onClick={() => void item.run()}
                     className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-left transition-colors ${
-                      isActive
-                        ? "bg-indigo-600/20 text-zinc-100 border border-indigo-500/30"
-                        : "text-zinc-300 hover:bg-zinc-800/70 border border-transparent"
+                      isFocused
+                        ? "bg-indigo-600/20 border border-indigo-500/30 text-zinc-100"
+                        : "hover:bg-zinc-800/70 text-zinc-300 border border-transparent"
                     }`}
                   >
                     {renderIcon(item.icon)}
                     <div className="min-w-0 flex-1">
-                      <div className="text-xs sm:text-sm font-medium truncate">
+                      <div className="text-xs font-semibold text-zinc-100 truncate">
                         {item.label}
                       </div>
                       <div className="text-[11px] text-zinc-400 truncate mt-0.5">
@@ -397,12 +494,6 @@ export function CommandPaletteModal({
               );
             })
           )}
-        </div>
-
-        {/* Quiet Keyboard Hint Bar */}
-        <div className="px-4 py-2 border-t border-white/10 bg-zinc-950/60 flex items-center justify-between text-[11px] text-zinc-500 font-mono">
-          <span>↑↓ Pilih · Enter Jalankan</span>
-          <span>Esc Tutup</span>
         </div>
       </div>
     </div>

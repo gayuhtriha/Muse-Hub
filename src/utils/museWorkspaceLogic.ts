@@ -26,6 +26,8 @@ export interface MuseAccount {
   inheritGlobalDna?: boolean;
   subscribedCapsuleIds?: string[];
   status: AccountStatus;
+  cooldownUntilMs?: number;
+  cooldownReason?: string;
   systemPrompt: string;
   memoryContext: string;
   quickPrompts: string[];

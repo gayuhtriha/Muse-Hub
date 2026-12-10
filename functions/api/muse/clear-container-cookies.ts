@@ -4,6 +4,7 @@ import {
   clearContainerCookieJar,
   jsonResponse,
 } from "../../../src/edge/museEdgeCore";
+import { requireEdgeAuth } from "../../../src/edge/museAuthAndSync";
 
 export async function onRequestPost(ctx: EdgeExecutionContext): Promise<Response> {
   if (ctx.request.headers.get("x-requested-with") !== "MuseHub") {
@@ -12,6 +13,9 @@ export async function onRequestPost(ctx: EdgeExecutionContext): Promise<Response
       403
     );
   }
+  const denied = await requireEdgeAuth(ctx, "json");
+  if (denied) return denied;
+
   let body: { containerId?: string } = {};
   try {
     body = (await ctx.request.json()) as { containerId?: string };

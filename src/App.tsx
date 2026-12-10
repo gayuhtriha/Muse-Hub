@@ -8,10 +8,12 @@ import type { ReactNode } from "react";
 import {
   ArrowRightLeft,
   CheckCircle2,
+  Clock,
   Cpu,
   FileText,
   Globe,
   LayoutGrid,
+  Lock,
   Menu,
   NotebookPen,
   PanelLeftClose,
@@ -20,6 +22,8 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Settings,
+  ShieldAlert,
   Users,
   X,
 } from "lucide-react";
@@ -86,12 +90,24 @@ import {
   appendEpisodicEntry,
   clampGlobalDna,
   composeEffectiveAgentMemory,
+  copyTextSafely,
   createProjectCapsule,
   isValidSharedCortexState,
   mergeDistilledPatternIntoCapsule,
   normalizeAccentColor,
   promoteNoteToCapsule,
 } from "./utils/sharedCortexLogic";
+import type {
+  NewPromptTemplateInput,
+  PromptTemplate,
+} from "./utils/v52FeaturesLogic";
+import {
+  DEFAULT_PROMPT_TEMPLATES,
+  clearExpiredCooldowns,
+  createPromptTemplate,
+  isAccountInCooldown,
+  planQuotaFailover,
+} from "./utils/v52FeaturesLogic";
 import { MuseBrowserView } from "./components/MuseBrowserView";
 import { MultiSessionWorkspace } from "./components/MultiSessionWorkspace";
 import { MuseChatBridgeView } from "./components/MuseChatBridgeView";
@@ -104,6 +120,11 @@ import { AccountManagerView } from "./components/AccountManagerView";
 import { AccountFormModal } from "./components/AccountFormModal";
 import { AccountAvatar } from "./components/AccountAvatar";
 import { CommandPaletteModal } from "./components/CommandPaletteModal";
+import {
+  type BeforeInstallPromptEvent,
+  EdgePinLockOverlay,
+  SecurityAndSyncModal,
+} from "./components/SecurityAndSyncModal";
 
 type ActiveSection =
   | "browser"
@@ -116,6 +137,8 @@ type ActiveSection =
 const STORAGE_KEY = "musehub_workspace_state_v5";
 const LEGACY_STORAGE_KEY_V4 = "musehub_workspace_state_v4";
 const LEGACY_STORAGE_KEY_V3 = "musehub_workspace_state_v3";
+const CLOUD_SYNC_PREFS_KEY = "musehub_cloud_sync_prefs_v52";
+const SKIP_FIRST_PIN_SESSION_KEY = "musehub_skip_first_pin_v52";
 
 function buildInitialBrowserTabs(accounts: MuseAccount[]): BrowserTabState[] {
   return accounts
@@ -152,6 +175,50 @@ interface PersistedWorkspaceState {
   maxActiveIframes: number;
   operatorNotes: OperatorNote[];
   sharedCortex: SharedCortexState;
+  promptTemplates: PromptTemplate[];
+  updatedAtMs: number;
+}
+
+function hydratePromptTemplates(raw?: unknown): PromptTemplate[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return DEFAULT_PROMPT_TEMPLATES;
+  }
+  const valid = raw.filter(
+    (item): item is PromptTemplate =>
+      Boolean(item) &&
+      typeof item === "object" &&
+      typeof (item as PromptTemplate).id === "string" &&
+      typeof (item as PromptTemplate).title === "string" &&
+      typeof (item as PromptTemplate).content === "string"
+  );
+  if (valid.length === 0) return DEFAULT_PROMPT_TEMPLATES;
+  const existingIds = new Set(valid.map((v) => v.id));
+  const missingBuiltIns = DEFAULT_PROMPT_TEMPLATES.filter(
+    (b) => !existingIds.has(b.id)
+  );
+  return [...missingBuiltIns, ...valid];
+}
+
+function loadCloudSyncPrefs(): {
+  cloudSyncEnabled: boolean;
+  syncNotesToCloud: boolean;
+} {
+  try {
+    const raw = window.localStorage.getItem(CLOUD_SYNC_PREFS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as {
+        cloudSyncEnabled?: boolean;
+        syncNotesToCloud?: boolean;
+      };
+      return {
+        cloudSyncEnabled: parsed.cloudSyncEnabled !== false,
+        syncNotesToCloud: Boolean(parsed.syncNotesToCloud),
+      };
+    }
+  } catch {
+    // Ignore localStorage error
+  }
+  return { cloudSyncEnabled: true, syncNotesToCloud: false };
 }
 
 function loadInitialState(): PersistedWorkspaceState {
@@ -245,11 +312,16 @@ function loadInitialState(): PersistedWorkspaceState {
           maxActiveIframes: loadedMaxIframes,
           operatorNotes: purged.operatorNotes,
           sharedCortex: purged.sharedCortex,
+          promptTemplates: hydratePromptTemplates(parsed.promptTemplates),
+          updatedAtMs:
+            typeof parsed.updatedAtMs === "number" && parsed.updatedAtMs > 0
+              ? parsed.updatedAtMs
+              : 0,
         };
       }
     }
   } catch {
-    // Fallback cleanly to deterministic seed data
+    // Fallback cleanly to deterministic empty workspace
   }
 
   const seedTabs = buildInitialBrowserTabs(INITIAL_MUSE_ACCOUNTS);
@@ -263,6 +335,8 @@ function loadInitialState(): PersistedWorkspaceState {
     maxActiveIframes: DEFAULT_MAX_ACTIVE_IFRAMES,
     operatorNotes: INITIAL_OPERATOR_NOTES,
     sharedCortex: INITIAL_SHARED_CORTEX,
+    promptTemplates: DEFAULT_PROMPT_TEMPLATES,
+    updatedAtMs: 0,
   };
 }
 
@@ -288,6 +362,8 @@ function getInitialSectionFromUrl(): ActiveSection {
 
 export default function App() {
   const [initial] = useState<PersistedWorkspaceState>(() => loadInitialState());
+  const [initialSyncPrefs] = useState(() => loadCloudSyncPrefs());
+
   const [activeSection, setActiveSection] = useState<ActiveSection>(() =>
     getInitialSectionFromUrl()
   );
@@ -295,6 +371,9 @@ export default function App() {
   const [bridges, setBridges] = useState<BridgeChannel[]>(initial.bridges);
   const [sharedCortex, setSharedCortex] = useState<SharedCortexState>(
     initial.sharedCortex
+  );
+  const [promptTemplates, setPromptTemplates] = useState<PromptTemplate[]>(
+    initial.promptTemplates
   );
   const [layoutMode, setLayoutMode] = useState<WorkspaceLayoutMode>(
     initial.layoutMode
@@ -327,6 +406,47 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+
+  // v5.2 Edge PIN Security Gate, Cloud KV Sync, Iframe Inject Bridge & PWA State
+  const [authLoaded, setAuthLoaded] = useState(false);
+  const [pinConfigured, setPinConfigured] = useState(false);
+  const [authenticated, setAuthenticated] = useState(true);
+  const [skippedFirstPinSetup, setSkippedFirstPinSetup] = useState<boolean>(
+    () => {
+      try {
+        return (
+          window.sessionStorage.getItem(SKIP_FIRST_PIN_SESSION_KEY) === "1"
+        );
+      } catch {
+        return false;
+      }
+    }
+  );
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<
+    "security" | "sync" | "prompts"
+  >("security");
+
+  const [cloudSyncEnabled, setCloudSyncEnabled] = useState<boolean>(
+    initialSyncPrefs.cloudSyncEnabled
+  );
+  const [syncNotesToCloud, setSyncNotesToCloud] = useState<boolean>(
+    initialSyncPrefs.syncNotesToCloud
+  );
+  const [cloudSyncStatusLabel, setCloudSyncStatusLabel] =
+    useState<string>("Siap tersambung");
+  const [lastCloudSyncIso, setLastCloudSyncIso] = useState<string | null>(null);
+  const [pendingInjectPayload, setPendingInjectPayload] = useState<{
+    containerId: string;
+    text: string;
+    nonce: number;
+  } | null>(null);
+  const [pwaInstallPrompt, setPwaInstallPrompt] =
+    useState<BeforeInstallPromptEvent | null>(null);
+
+  const localUpdatedAtMsRef = useRef<number>(initial.updatedAtMs);
+  const initialCloudPullDoneRef = useRef<boolean>(false);
+  const suppressNextCloudAutoPushRef = useRef<boolean>(false);
 
   // Account Modal state
   const [accountModalOpen, setAccountModalOpen] = useState(false);
@@ -370,6 +490,9 @@ export default function App() {
   const bridgeAbortControllerRef = useRef<AbortController | null>(null);
   const relayStopRequestedRef = useRef<boolean>(false);
 
+  const activeAccount =
+    accounts.find((a) => a.id === activeTabAccountId) ?? accounts[0] ?? null;
+
   const recordApiUsage = (estimatedTokens: number) => {
     const safeTokens = Math.max(1, Math.round(estimatedTokens));
     setSessionTelemetry((prev) => ({
@@ -386,8 +509,31 @@ export default function App() {
     pausePerTurnRef.current = pausePerTurn;
   }, [pausePerTurn]);
 
+  // Persist Cloud Sync preferences locally
   useEffect(() => {
     try {
+      window.localStorage.setItem(
+        CLOUD_SYNC_PREFS_KEY,
+        JSON.stringify({ cloudSyncEnabled, syncNotesToCloud })
+      );
+    } catch {
+      // Ignore quota errors
+    }
+  }, [cloudSyncEnabled, syncNotesToCloud]);
+
+  // Persist workspace state locally
+  useEffect(() => {
+    try {
+      const hasContent =
+        accounts.length > 0 ||
+        bridges.length > 0 ||
+        operatorNotes.length > 0 ||
+        sharedCortex.projectCapsules.length > 0 ||
+        sharedCortex.episodicBus.length > 0 ||
+        Boolean(sharedCortex.globalEngineeringDna.trim());
+      if (hasContent || localUpdatedAtMsRef.current > 0) {
+        localUpdatedAtMsRef.current = Date.now();
+      }
       const payload: PersistedWorkspaceState = {
         accounts,
         bridges,
@@ -398,6 +544,8 @@ export default function App() {
         maxActiveIframes,
         operatorNotes,
         sharedCortex,
+        promptTemplates,
+        updatedAtMs: localUpdatedAtMsRef.current,
       };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
@@ -413,7 +561,359 @@ export default function App() {
     maxActiveIframes,
     operatorNotes,
     sharedCortex,
+    promptTemplates,
   ]);
+
+  // 1. Check Edge PIN Gate status on mount
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/auth/status");
+        if (!res.ok) {
+          if (!cancelled) setAuthLoaded(true);
+          return;
+        }
+        const data = (await res.json()) as {
+          pinConfigured?: boolean;
+          authenticated?: boolean;
+        };
+        if (!cancelled) {
+          setPinConfigured(Boolean(data.pinConfigured));
+          setAuthenticated(
+            data.pinConfigured ? Boolean(data.authenticated) : true
+          );
+          setAuthLoaded(true);
+        }
+      } catch {
+        if (!cancelled) setAuthLoaded(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // 2. Apply Cloud KV Snapshot helper
+  const applyIncomingCloudSnapshot = useCallback(
+    (snapshot: {
+      updatedAtMs?: number;
+      updatedAtIso?: string;
+      syncNotesToCloud?: boolean;
+      accounts?: MuseAccount[];
+      bridges?: BridgeChannel[];
+      sharedCortex?: SharedCortexState;
+      promptTemplates?: PromptTemplate[];
+      operatorNotes?: OperatorNote[];
+    }) => {
+      suppressNextCloudAutoPushRef.current = true;
+      const rawCortex = isValidSharedCortexState(snapshot.sharedCortex)
+        ? snapshot.sharedCortex
+        : INITIAL_SHARED_CORTEX;
+      const incomingAccounts = Array.isArray(snapshot.accounts)
+        ? snapshot.accounts
+        : [];
+      const incomingBridges = Array.isArray(snapshot.bridges)
+        ? snapshot.bridges
+        : [];
+      const incomingNotes = Array.isArray(snapshot.operatorNotes)
+        ? snapshot.operatorNotes
+        : operatorNotes;
+
+      const purged = purgeLegacyDummySeedData({
+        accounts: incomingAccounts,
+        bridges: incomingBridges,
+        operatorNotes: incomingNotes,
+        sharedCortex: rawCortex,
+      });
+
+      const hydratedAccs = hydrateAccountsWithCortexDefaults(
+        purged.accounts,
+        purged.sharedCortex
+      );
+      const nextTabs = rebalanceActiveTabs(
+        buildInitialBrowserTabs(hydratedAccs),
+        hydratedAccs[0]?.id ?? "",
+        maxActiveIframes
+      );
+
+      setSharedCortex(purged.sharedCortex);
+      setAccounts(hydratedAccs);
+      setBridges(purged.bridges);
+      setPromptTemplates(hydratePromptTemplates(snapshot.promptTemplates));
+      setPaneAccountIds(hydratedAccs.map((a) => a.id));
+      setBrowserTabs(nextTabs);
+      setActiveTabAccountId(nextTabs[0]?.accountId ?? "");
+      if (purged.bridges[0]) {
+        setSelectedBridgeId(purged.bridges[0].id);
+      }
+      if (snapshot.syncNotesToCloud && Array.isArray(snapshot.operatorNotes)) {
+        setOperatorNotes(purged.operatorNotes);
+        setSelectedNoteId(purged.operatorNotes[0]?.id ?? "");
+      }
+      if (typeof snapshot.updatedAtMs === "number") {
+        localUpdatedAtMsRef.current = snapshot.updatedAtMs;
+      }
+      if (snapshot.updatedAtIso) {
+        setLastCloudSyncIso(snapshot.updatedAtIso);
+      }
+    },
+    [maxActiveIframes, operatorNotes]
+  );
+
+  const handlePullCloudSyncNow = useCallback(async (): Promise<{
+    ok: boolean;
+    message: string;
+  }> => {
+    try {
+      setCloudSyncStatusLabel("Menarik dari Cloud KV...");
+      const res = await fetch("/api/muse/workspace-sync");
+      if (res.status === 401) {
+        setAuthenticated(false);
+        setCloudSyncStatusLabel("Terkunci PIN");
+        return { ok: false, message: "Sesi terkunci PIN keamanan." };
+      }
+      const data = (await res.json()) as {
+        ok?: boolean;
+        hasSnapshot?: boolean;
+        snapshot?: {
+          updatedAtMs?: number;
+          updatedAtIso?: string;
+          syncNotesToCloud?: boolean;
+          accounts?: MuseAccount[];
+          bridges?: BridgeChannel[];
+          sharedCortex?: SharedCortexState;
+          promptTemplates?: PromptTemplate[];
+          operatorNotes?: OperatorNote[];
+        };
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setCloudSyncStatusLabel("Gagal menarik Cloud KV");
+        return {
+          ok: false,
+          message: data.error || "Gagal membaca snapshot dari MUSEHUB_KV.",
+        };
+      }
+      if (!data.hasSnapshot || !data.snapshot) {
+        setCloudSyncStatusLabel("Cloud KV siap (belum ada snapshot)");
+        return {
+          ok: false,
+          message: "Belum ada snapshot ruang kerja tersimpan di MUSEHUB_KV.",
+        };
+      }
+      applyIncomingCloudSnapshot(data.snapshot);
+      setCloudSyncStatusLabel("Tersinkron dari Cloud KV");
+      return {
+        ok: true,
+        message: "Ruang kerja berhasil disinkronkan dari Cloud KV.",
+      };
+    } catch {
+      setCloudSyncStatusLabel("Offline / Lokal");
+      return { ok: false, message: "Gagal menghubungi endpoint Cloud Sync." };
+    }
+  }, [applyIncomingCloudSnapshot]);
+
+  const handlePushCloudSyncNow = useCallback(async (): Promise<{
+    ok: boolean;
+    message: string;
+  }> => {
+    try {
+      setCloudSyncStatusLabel("Menyimpan ke Cloud KV...");
+      const nowMs = Date.now();
+      localUpdatedAtMsRef.current = nowMs;
+      const res = await fetch("/api/muse/workspace-sync", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "MuseHub",
+        },
+        body: JSON.stringify({
+          updatedAtMs: nowMs,
+          syncNotesToCloud,
+          accounts,
+          bridges,
+          sharedCortex,
+          promptTemplates,
+          operatorNotes: syncNotesToCloud ? operatorNotes : undefined,
+        }),
+      });
+      if (res.status === 401) {
+        setAuthenticated(false);
+        setCloudSyncStatusLabel("Terkunci PIN");
+        return { ok: false, message: "Sesi terkunci PIN keamanan." };
+      }
+      const data = (await res.json()) as {
+        ok?: boolean;
+        updatedAtIso?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setCloudSyncStatusLabel("Gagal sinkron Cloud KV");
+        return {
+          ok: false,
+          message: data.error || "Gagal menyimpan ke MUSEHUB_KV.",
+        };
+      }
+      if (data.updatedAtIso) {
+        setLastCloudSyncIso(data.updatedAtIso);
+      }
+      setCloudSyncStatusLabel("Tersimpan di Cloud KV");
+      return {
+        ok: true,
+        message: "Snapshot ruang kerja berhasil disimpan ke MUSEHUB_KV.",
+      };
+    } catch {
+      setCloudSyncStatusLabel("Offline / Lokal");
+      return { ok: false, message: "Gagal menghubungi layanan Cloud KV." };
+    }
+  }, [
+    accounts,
+    bridges,
+    operatorNotes,
+    promptTemplates,
+    sharedCortex,
+    syncNotesToCloud,
+  ]);
+
+  // Auto-pull once after unlock if Cloud Sync is enabled
+  useEffect(() => {
+    if (!authLoaded || !authenticated || initialCloudPullDoneRef.current) {
+      return;
+    }
+    initialCloudPullDoneRef.current = true;
+    if (!cloudSyncEnabled) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/muse/workspace-sync");
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as {
+          ok?: boolean;
+          hasSnapshot?: boolean;
+          snapshot?: {
+            updatedAtMs?: number;
+            updatedAtIso?: string;
+            syncNotesToCloud?: boolean;
+            accounts?: MuseAccount[];
+            bridges?: BridgeChannel[];
+            sharedCortex?: SharedCortexState;
+            promptTemplates?: PromptTemplate[];
+            operatorNotes?: OperatorNote[];
+          };
+        };
+        if (!data.ok || !data.hasSnapshot || !data.snapshot || cancelled) {
+          setCloudSyncStatusLabel("Cloud KV aktif");
+          return;
+        }
+        const remoteMs = data.snapshot.updatedAtMs ?? 0;
+        const localEmpty =
+          accounts.length === 0 &&
+          sharedCortex.projectCapsules.length === 0 &&
+          bridges.length === 0;
+        const remoteHasData =
+          (data.snapshot.accounts?.length ?? 0) > 0 ||
+          (data.snapshot.sharedCortex?.projectCapsules?.length ?? 0) > 0;
+
+        if (
+          (localEmpty && remoteHasData) ||
+          (remoteMs > localUpdatedAtMsRef.current && remoteHasData)
+        ) {
+          applyIncomingCloudSnapshot(data.snapshot);
+          setCloudSyncStatusLabel("Dipulihkan dari Cloud KV");
+        } else {
+          if (data.snapshot.updatedAtIso) {
+            setLastCloudSyncIso(data.snapshot.updatedAtIso);
+          }
+          setCloudSyncStatusLabel("Cloud KV aktif");
+        }
+      } catch {
+        // Silent fallback to local state
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    accounts.length,
+    applyIncomingCloudSnapshot,
+    authLoaded,
+    authenticated,
+    bridges.length,
+    cloudSyncEnabled,
+    sharedCortex.projectCapsules.length,
+  ]);
+
+  // Debounced auto-push to Cloud KV on workspace edits
+  useEffect(() => {
+    if (
+      !authLoaded ||
+      !authenticated ||
+      !cloudSyncEnabled ||
+      !initialCloudPullDoneRef.current
+    ) {
+      return;
+    }
+    if (suppressNextCloudAutoPushRef.current) {
+      suppressNextCloudAutoPushRef.current = false;
+      return;
+    }
+    const hasDataToSync =
+      accounts.length > 0 ||
+      bridges.length > 0 ||
+      sharedCortex.projectCapsules.length > 0 ||
+      sharedCortex.episodicBus.length > 0 ||
+      Boolean(sharedCortex.globalEngineeringDna.trim()) ||
+      promptTemplates.length > DEFAULT_PROMPT_TEMPLATES.length ||
+      (syncNotesToCloud && operatorNotes.length > 0);
+
+    if (!hasDataToSync) return;
+
+    const timer = window.setTimeout(() => {
+      void handlePushCloudSyncNow();
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [
+    accounts,
+    authLoaded,
+    authenticated,
+    bridges,
+    cloudSyncEnabled,
+    handlePushCloudSyncNow,
+    operatorNotes,
+    promptTemplates,
+    sharedCortex,
+    syncNotesToCloud,
+  ]);
+
+  // 3. Auto-clear expired quota cooldowns every 30s
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      setAccounts((prev) => {
+        const res = clearExpiredCooldowns(prev, Date.now());
+        return res.changed ? res.accounts : prev;
+      });
+    }, 30_000);
+    return () => window.clearInterval(interval);
+  }, []);
+
+  // 4. PWA beforeinstallprompt listener
+  useEffect(() => {
+    const handler = (e: Event) => {
+      e.preventDefault();
+      setPwaInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener("beforeinstallprompt", handler);
+    return () => window.removeEventListener("beforeinstallprompt", handler);
+  }, []);
+
+  const handleTriggerPwaInstall = async () => {
+    if (!pwaInstallPrompt) return;
+    await pwaInstallPrompt.prompt();
+    await pwaInstallPrompt.userChoice.catch(() => null);
+    setPwaInstallPrompt(null);
+  };
 
   // Global Ctrl+K / Cmd+K Command Palette Shortcut
   useEffect(() => {
@@ -428,6 +928,121 @@ export default function App() {
   }, []);
 
   const nowTime = () => formatTimeShort(new Date().toISOString());
+
+  const openSettingsWithTab = (
+    tab: "security" | "sync" | "prompts" = "security"
+  ) => {
+    setSettingsInitialTab(tab);
+    setSettingsModalOpen(true);
+    setMobileDrawerOpen(false);
+  };
+
+  // --- v5.2 Prompt Vault & 1-Click Iframe Inject Handlers ---
+  const handleCreatePromptTemplate = (input: NewPromptTemplateInput) => {
+    const created = createPromptTemplate(input, nowTime());
+    setPromptTemplates((prev) => [...prev, created]);
+  };
+
+  const handleDeletePromptTemplate = (templateId: string) => {
+    setPromptTemplates((prev) => prev.filter((t) => t.id !== templateId));
+  };
+
+  const handleInjectPromptToActiveTab = (renderedPrompt: string) => {
+    const target =
+      accounts.find((a) => a.id === activeTabAccountId) ?? accounts[0] ?? null;
+    void copyTextSafely(renderedPrompt);
+    if (!target) return;
+    setBrowserTabs((prev) =>
+      openOrFocusBrowserTab(
+        prev,
+        target.id,
+        target.portalUrl || "https://muse.ai/",
+        maxActiveIframes,
+        Date.now()
+      )
+    );
+    setActiveTabAccountId(target.id);
+    setActiveSection("browser");
+    setPendingInjectPayload({
+      containerId: target.containerId,
+      text: renderedPrompt,
+      nonce: Date.now(),
+    });
+  };
+
+  // --- v5.2 Hot-Swap Quota Failover & Cooldown Handler ---
+  const handleTriggerQuotaFailover = (
+    fromAccountId: string,
+    cooldownMinutes: number,
+    checkpointNote: string
+  ): { ok: boolean; message: string } => {
+    const outcome = planQuotaFailover({
+      accounts,
+      fromAccountId,
+      sharedCortex,
+      cooldownMinutes,
+      checkpointNote,
+      nowMs: Date.now(),
+      timestampLabel: nowTime(),
+    });
+
+    if (!outcome.ok) {
+      return {
+        ok: false,
+        message: outcome.error || "Gagal menjalankan oper estafet kuota.",
+      };
+    }
+
+    setAccounts(outcome.updatedAccounts);
+    setSharedCortex(outcome.updatedCortex);
+    void copyTextSafely(outcome.handoffPacket);
+
+    if (outcome.nextAccount) {
+      const nextAcc = outcome.nextAccount;
+      setBrowserTabs((prev) =>
+        openOrFocusBrowserTab(
+          prev,
+          nextAcc.id,
+          nextAcc.portalUrl || "https://muse.ai/",
+          maxActiveIframes,
+          Date.now()
+        )
+      );
+      setActiveTabAccountId(nextAcc.id);
+      setActiveSection("browser");
+      setPendingInjectPayload({
+        containerId: nextAcc.containerId,
+        text: outcome.handoffPacket,
+        nonce: Date.now(),
+      });
+      return {
+        ok: true,
+        message: `Estafet kuota aktif ke ${nextAcc.containerId} (${nextAcc.name}). Paket konteks telah disalin & disuntikkan ke tab tujuan.`,
+      };
+    }
+
+    return {
+      ok: true,
+      message:
+        "Akun ditandai Cooldown & paket konteks disimpan ke papan klip. Tambahkan kontainer akun cadangan untuk failover instan.",
+    };
+  };
+
+  const handleClearAccountCooldown = (accountId: string) => {
+    setAccounts((prev) =>
+      prev.map((acc) =>
+        acc.id === accountId
+          ? {
+              ...acc,
+              status: "active",
+              cooldownUntilMs: undefined,
+              cooldownReason: undefined,
+              lastActiveAt: nowTime(),
+            }
+          : acc
+      )
+    );
+  };
 
   const handleAbortAccountRequest = (accountId: string) => {
     const existing = accountAbortControllersRef.current[accountId];
@@ -484,6 +1099,11 @@ export default function App() {
           prompt: promptText,
         }),
       });
+
+      if (response.status === 401) {
+        setAuthenticated(false);
+        throw new Error("Sesi terkunci PIN keamanan.");
+      }
 
       const data = (await response.json()) as {
         reply?: string;
@@ -767,6 +1387,11 @@ export default function App() {
           instruction: customInstruction,
         }),
       });
+
+      if (response.status === 401) {
+        setAuthenticated(false);
+        throw new Error("Sesi terkunci PIN keamanan.");
+      }
 
       const data = (await response.json()) as {
         reply?: string;
@@ -1080,6 +1705,11 @@ export default function App() {
           projectHint: contextHint,
         }),
       });
+
+      if (response.status === 401) {
+        setAuthenticated(false);
+        return { ok: false, message: "Sesi terkunci PIN keamanan." };
+      }
 
       const data = (await response.json()) as {
         distilled?: DistilledPatternPayload;
@@ -1481,6 +2111,10 @@ export default function App() {
           ? {
               ...acc,
               status: acc.status === "active" ? "paused" : "active",
+              cooldownUntilMs:
+                acc.status === "active" ? acc.cooldownUntilMs : undefined,
+              cooldownReason:
+                acc.status === "active" ? acc.cooldownReason : undefined,
               lastActiveAt: nowTime(),
             }
           : acc
@@ -1680,7 +2314,7 @@ export default function App() {
     });
   };
 
-  // --- Workspace Backup Export & v5.1 Non-Destructive Smart Merge / Full Replace ---
+  // --- Workspace Backup Export & v5.2 Non-Destructive Smart Merge / Full Replace ---
   const handleExportWorkspaceJson = () => {
     const snapshot: PersistedWorkspaceState = {
       accounts,
@@ -1692,6 +2326,8 @@ export default function App() {
       maxActiveIframes,
       operatorNotes,
       sharedCortex,
+      promptTemplates,
+      updatedAtMs: Date.now(),
     };
     const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
       type: "application/json;charset=utf-8",
@@ -1832,6 +2468,9 @@ export default function App() {
       setAccounts(nextAccounts);
       setBridges(nextBridges);
       setOperatorNotes(nextNotes);
+      if (Array.isArray(validData.promptTemplates)) {
+        setPromptTemplates(hydratePromptTemplates(validData.promptTemplates));
+      }
       setSelectedNoteId(nextNotes[0]?.id ?? "");
       setPaneAccountIds(nextAccounts.map((a) => a.id));
       setBrowserTabs(nextTabs);
@@ -1903,6 +2542,7 @@ export default function App() {
     setAccounts([]);
     setBridges([]);
     setSharedCortex(INITIAL_SHARED_CORTEX);
+    setPromptTemplates(DEFAULT_PROMPT_TEMPLATES);
     setLayoutMode(2);
     setPaneAccountIds([]);
     setBrowserTabs([]);
@@ -1926,6 +2566,10 @@ export default function App() {
             : activeSection === "notes"
               ? "Catatan & Ide Pribadi"
               : "Manajer Kontainer Akun";
+
+  const showPinLockOverlay = authLoaded && pinConfigured && !authenticated;
+  const showFirstPinSetupOverlay =
+    authLoaded && !pinConfigured && !skippedFirstPinSetup;
 
   const renderSidebarContent = (collapsed: boolean) => (
     <div className="flex flex-col h-full bg-zinc-950 border-r border-white/10">
@@ -2103,6 +2747,7 @@ export default function App() {
               ? activeTabAccountId === acc.id
               : paneAccountIds.slice(0, layoutMode).includes(acc.id) &&
                 activeSection === "workspace";
+          const inCooldown = isAccountInCooldown(acc);
 
           return (
             <button
@@ -2135,7 +2780,12 @@ export default function App() {
                       {acc.containerId} · {acc.handle}
                     </div>
                   </div>
-                  {acc.status === "active" ? (
+                  {inCooldown ? (
+                    <Clock
+                      aria-label="Cooldown kuota"
+                      className="w-3.5 h-3.5 text-amber-300 shrink-0"
+                    />
+                  ) : acc.status === "active" ? (
                     <CheckCircle2
                       aria-label="Aktif"
                       className="w-3.5 h-3.5 text-emerald-400 shrink-0"
@@ -2153,8 +2803,29 @@ export default function App() {
         })}
       </div>
 
-      {/* Footer Actions: Quick Scratchpad Drawer Trigger + Reset */}
+      {/* Footer Actions: Settings & PIN + Quick Scratchpad Drawer Trigger + Reset */}
       <div className="p-2.5 border-t border-white/10 space-y-1.5">
+        <button
+          type="button"
+          onClick={() => openSettingsWithTab("security")}
+          aria-label="Pengaturan Aplikasi, PIN Keamanan & Cloud Sync"
+          title="Pengaturan Aplikasi, PIN & Cloud Sync"
+          className={`w-full inline-flex items-center justify-center gap-2 ${
+            collapsed ? "p-2" : "px-3 py-2"
+          } text-xs font-medium text-zinc-100 bg-zinc-900 hover:bg-zinc-800 border border-white/10 rounded-lg transition-colors whitespace-nowrap`}
+        >
+          {pinConfigured ? (
+            <Lock className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          ) : (
+            <Settings className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          )}
+          {!collapsed && (
+            <span>
+              Pengaturan & PIN {pinConfigured ? "(Aktif)" : "(Atur)"}
+            </span>
+          )}
+        </button>
+
         <button
           type="button"
           onClick={() => {
@@ -2199,6 +2870,28 @@ export default function App() {
 
   return (
     <div id="top" className="min-h-screen flex bg-[#090B10] text-zinc-100">
+      {/* Edge PIN Security Gate Overlay (Locked OR First-Run PIN Setup) */}
+      {(showPinLockOverlay || showFirstPinSetupOverlay) && (
+        <EdgePinLockOverlay
+          mode={showPinLockOverlay ? "locked" : "first_setup"}
+          onSetupSuccess={() => {
+            setPinConfigured(true);
+            setAuthenticated(true);
+          }}
+          onUnlockSuccess={() => {
+            setAuthenticated(true);
+          }}
+          onSkipFirstSetup={() => {
+            setSkippedFirstPinSetup(true);
+            try {
+              window.sessionStorage.setItem(SKIP_FIRST_PIN_SESSION_KEY, "1");
+            } catch {
+              // Ignore sessionStorage error
+            }
+          }}
+        />
+      )}
+
       {/* Desktop Collapsible Smart Rail (w-64 expanded / w-16 icon rail) */}
       <aside
         className={`hidden lg:block ${
@@ -2224,8 +2917,8 @@ export default function App() {
 
       {/* Main Content Shell */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Strict 3-Zone Top Bar Contract: Zone 1 Breadcrumb — Zone 2 (5 Single-Line Nav Links) — Zone 3 (1 Primary CTA) */}
-        <header className="h-14 bg-zinc-950/90 backdrop-blur border-b border-white/10 px-4 sm:px-6 flex items-center justify-between gap-8 sticky top-0 z-30">
+        {/* Strict 3-Zone Top Bar Contract */}
+        <header className="h-14 bg-zinc-950/90 backdrop-blur border-b border-white/10 px-4 sm:px-6 flex items-center justify-between gap-6 sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -2305,7 +2998,22 @@ export default function App() {
             </button>
           </nav>
 
-          <div className="flex items-center shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => openSettingsWithTab("security")}
+              aria-label="Buka pengaturan aplikasi, PIN keamanan & Cloud Sync"
+              title="Pengaturan Aplikasi, PIN & Cloud Sync"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-zinc-200 bg-zinc-900 hover:bg-zinc-800 border border-white/10 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              {pinConfigured ? (
+                <Lock className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+              )}
+              <span className="hidden sm:inline">Pengaturan & PIN</span>
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -2330,7 +3038,10 @@ export default function App() {
               activeTabAccountId={activeTabAccountId}
               maxActiveIframes={maxActiveIframes}
               sharedCortex={sharedCortex}
+              promptTemplates={promptTemplates}
+              pendingInjectPayload={pendingInjectPayload}
               loadingByAccount={loadingByAccount}
+              onClearPendingInject={() => setPendingInjectPayload(null)}
               onSelectTabAccount={handleSelectBrowserTab}
               onOpenAccountTab={handleOpenBrowserTab}
               onCloseAccountTab={handleCloseBrowserTab}
@@ -2374,6 +3085,9 @@ export default function App() {
                 )
               }
               onSyncInternalTabUrl={handleSyncInternalTabUrl}
+              onTriggerQuotaFailover={handleTriggerQuotaFailover}
+              onClearAccountCooldown={handleClearAccountCooldown}
+              onOpenPromptVaultSettings={() => openSettingsWithTab("prompts")}
               onSendQuickNoteBetweenAccounts={
                 handleSendQuickNoteBetweenAccounts
               }
@@ -2549,6 +3263,7 @@ export default function App() {
                 setAccountModalOpen(true);
               }}
               onToggleStatus={handleToggleAccountStatus}
+              onClearAccountCooldown={handleClearAccountCooldown}
               onDeleteAccount={handleDeleteAccount}
               onJumpToBridges={() => setActiveSection("bridge")}
               onJumpToCortex={() => setActiveSection("cortex")}
@@ -2579,7 +3294,9 @@ export default function App() {
       <CommandPaletteModal
         open={commandPaletteOpen}
         accounts={accounts}
+        activeAccount={activeAccount}
         sharedCortex={sharedCortex}
+        promptTemplates={promptTemplates}
         onClose={() => setCommandPaletteOpen(false)}
         onNavigateSection={(sec) => setActiveSection(sec)}
         onJumpToBrowserTab={handleJumpToBrowserAccount}
@@ -2589,6 +3306,41 @@ export default function App() {
           setEditingAccount(null);
           setAccountModalOpen(true);
         }}
+        onOpenSettingsModal={(tab) => openSettingsWithTab(tab ?? "security")}
+        onTriggerQuotaFailover={() => {
+          if (activeAccount) {
+            handleTriggerQuotaFailover(activeAccount.id, 180, "");
+          }
+        }}
+        onInjectPromptToActiveTab={handleInjectPromptToActiveTab}
+      />
+
+      {/* v5.2 Application Settings, Edge PIN Gate, Cloud KV Sync & Prompt Vault Modal */}
+      <SecurityAndSyncModal
+        open={settingsModalOpen}
+        initialTab={settingsInitialTab}
+        pinConfigured={pinConfigured}
+        cloudSyncEnabled={cloudSyncEnabled}
+        syncNotesToCloud={syncNotesToCloud}
+        cloudSyncStatusLabel={cloudSyncStatusLabel}
+        lastCloudSyncIso={lastCloudSyncIso}
+        promptTemplates={promptTemplates}
+        activeAccount={activeAccount}
+        sharedCortex={sharedCortex}
+        pwaInstallPrompt={pwaInstallPrompt}
+        onClose={() => setSettingsModalOpen(false)}
+        onPinStateChanged={(nextCfg, nextAuth) => {
+          setPinConfigured(nextCfg);
+          setAuthenticated(nextAuth);
+        }}
+        onToggleCloudSync={(enabled) => setCloudSyncEnabled(enabled)}
+        onToggleSyncNotesToCloud={(enabled) => setSyncNotesToCloud(enabled)}
+        onPushCloudSyncNow={handlePushCloudSyncNow}
+        onPullCloudSyncNow={handlePullCloudSyncNow}
+        onCreatePromptTemplate={handleCreatePromptTemplate}
+        onDeletePromptTemplate={handleDeletePromptTemplate}
+        onApplyPromptToActiveTab={handleInjectPromptToActiveTab}
+        onTriggerPwaInstall={handleTriggerPwaInstall}
       />
 
       {accountModalOpen && (

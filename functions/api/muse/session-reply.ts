@@ -13,6 +13,7 @@ import {
   jsonResponse,
   mapApiError,
 } from "../../../src/edge/museEdgeCore";
+import { requireEdgeAuth } from "../../../src/edge/museAuthAndSync";
 
 export async function onRequestPost(ctx: EdgeExecutionContext): Promise<Response> {
   if (ctx.request.headers.get("x-requested-with") !== "MuseHub") {
@@ -24,6 +25,8 @@ export async function onRequestPost(ctx: EdgeExecutionContext): Promise<Response
       403
     );
   }
+  const denied = await requireEdgeAuth(ctx, "json");
+  if (denied) return denied;
 
   try {
     const body = (await ctx.request.json()) as {
@@ -131,6 +134,9 @@ export async function onRequestPost(ctx: EdgeExecutionContext): Promise<Response
     });
   } catch (err) {
     const mapped = mapApiError(err);
-    return jsonResponse({ error: mapped.message, code: mapped.code }, mapped.status);
+    return jsonResponse(
+      { error: mapped.message, code: mapped.code },
+      mapped.status
+    );
   }
 }

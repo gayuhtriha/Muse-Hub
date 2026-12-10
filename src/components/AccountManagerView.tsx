@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   CheckCircle2,
+  Clock,
   Copy,
   ExternalLink,
   Globe,
@@ -27,6 +28,10 @@ import {
   copyTextSafely,
   getAccentThemeClasses,
 } from "../utils/sharedCortexLogic";
+import {
+  formatCooldownRemaining,
+  isAccountInCooldown,
+} from "../utils/v52FeaturesLogic";
 import { AccountAvatar } from "./AccountAvatar";
 import { MemoryBudgetBar } from "./MemoryBudgetBar";
 
@@ -39,6 +44,7 @@ interface AccountManagerViewProps {
   onOpenAddModal: () => void;
   onOpenEditModal: (account: MuseAccount) => void;
   onToggleStatus: (accountId: string) => void;
+  onClearAccountCooldown?: (accountId: string) => void;
   onDeleteAccount: (accountId: string) => void;
   onJumpToBridges: () => void;
   onJumpToCortex: () => void;
@@ -53,6 +59,7 @@ export function AccountManagerView({
   onOpenAddModal,
   onOpenEditModal,
   onToggleStatus,
+  onClearAccountCooldown,
   onDeleteAccount,
   onJumpToBridges,
   onJumpToCortex,
@@ -227,6 +234,8 @@ export function AccountManagerView({
             const subscribedCapsules = sharedCortex.projectCapsules.filter(
               (cap) => (acc.subscribedCapsuleIds ?? []).includes(cap.id)
             );
+            const inCooldown = isAccountInCooldown(acc);
+            const cooldownRem = formatCooldownRemaining(acc.cooldownUntilMs);
 
             return (
               <article
@@ -269,7 +278,12 @@ export function AccountManagerView({
                       </div>
 
                       <div className="flex items-center gap-1.5 text-xs shrink-0">
-                        {acc.status === "active" ? (
+                        {inCooldown ? (
+                          <span className="inline-flex items-center gap-1 text-amber-300 font-mono tabular-nums font-medium">
+                            <Clock className="w-3.5 h-3.5" />
+                            Cooldown ({cooldownRem})
+                          </span>
+                        ) : acc.status === "active" ? (
                           <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             Aktif
@@ -282,6 +296,24 @@ export function AccountManagerView({
                         )}
                       </div>
                     </div>
+
+                    {inCooldown && (
+                      <div className="px-3 py-2 bg-amber-500/10 border border-amber-400/25 rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
+                        <span className="truncate">
+                          {acc.cooldownReason || "Menunggu reset limit kuota"} (sisa{" "}
+                          {cooldownRem})
+                        </span>
+                        {onClearAccountCooldown && (
+                          <button
+                            type="button"
+                            onClick={() => onClearAccountCooldown(acc.id)}
+                            className="font-medium text-amber-100 underline hover:text-white shrink-0"
+                          >
+                            Akhiri Cooldown
+                          </button>
+                        )}
+                      </div>
+                    )}
 
                     {/* Email, Last Active & Bridge Telemetry Line */}
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400 pt-2 border-t border-white/10">

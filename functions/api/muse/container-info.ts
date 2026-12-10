@@ -4,8 +4,12 @@ import {
   jsonResponse,
   loadContainerCookieJar,
 } from "../../../src/edge/museEdgeCore";
+import { requireEdgeAuth } from "../../../src/edge/museAuthAndSync";
 
 export async function onRequestGet(ctx: EdgeExecutionContext): Promise<Response> {
+  const denied = await requireEdgeAuth(ctx, "json");
+  if (denied) return denied;
+
   const url = new URL(ctx.request.url);
   const containerId = String(url.searchParams.get("containerId") ?? "");
   if (!isValidContainerId(containerId)) {
