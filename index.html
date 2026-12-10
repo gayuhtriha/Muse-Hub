@@ -1,15 +1,15 @@
 <!doctype html>
-<html lang="id" class="dark">
+<html lang="id" class="dark theme-dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#090B10" />
+    <meta name="theme-color" content="#07090F" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>MuseHub Studio — Multi-Account Muse AI & Shared Cortex</title>
     <meta
       name="description"
-      content="Ruang kendali multi-akun Muse AI terisolasi dengan Shared Engineering Cortex, Cloud KV Sync, dan Hot-Swap Quota Failover."
+      content="Ruang kendali multi-akun Muse AI terisolasi bergaya Apple Liquid Glass dengan Shared Engineering Cortex, Cloud KV Sync, dan Hot-Swap Quota Failover."
     />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="apple-touch-icon" href="/icon.svg" />
@@ -17,7 +17,7 @@
     <meta property="og:title" content="MuseHub Studio — Multi-Account Muse AI & Shared Cortex" />
     <meta
       property="og:description"
-      content="Ruang kendali multi-akun Muse AI terisolasi dengan Shared Engineering Cortex, Cloud KV Sync, dan Hot-Swap Quota Failover."
+      content="Ruang kendali multi-akun Muse AI terisolasi bergaya Apple Liquid Glass dengan Shared Engineering Cortex, Cloud KV Sync, dan Hot-Swap Quota Failover."
     />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
@@ -27,8 +27,37 @@
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem("musehub_theme_v53");
+          var prefersLight =
+            window.matchMedia &&
+            window.matchMedia("(prefers-color-scheme: light)").matches;
+          var mode =
+            stored === "light" || stored === "dark"
+              ? stored
+              : prefersLight
+                ? "light"
+                : "dark";
+          var root = document.documentElement;
+          root.classList.remove("dark", "theme-dark", "theme-light");
+          if (mode === "light") {
+            root.classList.add("theme-light");
+          } else {
+            root.classList.add("dark", "theme-dark");
+          }
+          root.style.colorScheme = mode;
+          root.dataset.theme = mode;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) {
+            meta.setAttribute("content", mode === "light" ? "#EDF1F7" : "#07090F");
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body class="bg-[#090B10] text-zinc-100 antialiased selection:bg-indigo-500 selection:text-white">
+  <body class="antialiased selection:bg-indigo-500/25">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

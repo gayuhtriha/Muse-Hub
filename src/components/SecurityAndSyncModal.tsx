@@ -8,10 +8,12 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  Moon,
   Plus,
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Sun,
   Trash2,
   Unlock,
   X,
@@ -30,6 +32,7 @@ import {
   renderPromptTemplate,
   validatePromptTemplateInput,
 } from "../utils/v52FeaturesLogic";
+import type { MuseThemeMode } from "../utils/themeLogic";
 
 const BUILTIN_TEMPLATE_IDS = new Set(
   DEFAULT_PROMPT_TEMPLATES.map((t) => t.id)
@@ -42,6 +45,8 @@ export interface BeforeInstallPromptEvent extends Event {
 
 interface EdgePinLockOverlayProps {
   mode: "first_setup" | "locked";
+  themeMode: MuseThemeMode;
+  onChangeThemeMode: (mode: MuseThemeMode) => void;
   onSetupSuccess: () => void;
   onUnlockSuccess: () => void;
   onSkipFirstSetup: () => void;
@@ -49,6 +54,8 @@ interface EdgePinLockOverlayProps {
 
 export function EdgePinLockOverlay({
   mode,
+  themeMode,
+  onChangeThemeMode,
   onSetupSuccess,
   onUnlockSuccess,
   onSkipFirstSetup,
@@ -137,30 +144,60 @@ export function EdgePinLockOverlay({
       role="dialog"
       aria-modal="true"
       aria-labelledby="edge-pin-gate-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#090B10]/95 backdrop-blur-md p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center liquid-modal-backdrop p-4"
     >
-      <div className="max-w-md w-full bg-zinc-900 border border-white/15 rounded-2xl p-6 space-y-5">
-        <div className="flex items-center gap-3">
-          <div className="w-11 h-11 rounded-xl bg-indigo-500/15 border border-indigo-400/30 flex items-center justify-center text-indigo-300 shrink-0">
+      {/* Floating Top-Right Apple Liquid Glass Theme Switcher on Lock / First-Run Screen */}
+      <div className="fixed top-4 right-4 z-10 inline-flex items-center p-1 rounded-full liquid-segmented-track">
+        <button
+          type="button"
+          onClick={() => onChangeThemeMode("light")}
+          aria-label="Aktifkan tema Light Liquid Glass"
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-full transition-all ${
+            themeMode === "light"
+              ? "liquid-segmented-pill font-semibold"
+              : "text-zinc-400 hover:text-zinc-100"
+          }`}
+        >
+          <Sun className="w-3.5 h-3.5" />
+          Light
+        </button>
+        <button
+          type="button"
+          onClick={() => onChangeThemeMode("dark")}
+          aria-label="Aktifkan tema Dark Liquid Glass"
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-full transition-all ${
+            themeMode === "dark"
+              ? "liquid-segmented-pill font-semibold"
+              : "text-zinc-400 hover:text-zinc-100"
+          }`}
+        >
+          <Moon className="w-3.5 h-3.5" />
+          Dark
+        </button>
+      </div>
+
+      <div className="max-w-md w-full liquid-glass-modal rounded-3xl p-7 space-y-6">
+        <div className="flex flex-col items-center text-center space-y-3">
+          <div className="w-14 h-14 rounded-2xl bg-indigo-500/15 border border-indigo-400/35 flex items-center justify-center text-indigo-400 shrink-0">
             {mode === "locked" ? (
-              <Lock className="w-5 h-5" />
+              <Lock className="w-6 h-6" />
             ) : (
-              <ShieldCheck className="w-5 h-5" />
+              <ShieldCheck className="w-6 h-6" />
             )}
           </div>
           <div>
             <h1
               id="edge-pin-gate-title"
-              className="text-base font-semibold text-zinc-100"
+              className="text-lg font-semibold text-zinc-100"
             >
               {mode === "locked"
                 ? "MuseHub Studio Terkunci"
                 : "Atur PIN Keamanan Pertama"}
             </h1>
-            <p className="text-xs text-zinc-400 mt-0.5">
+            <p className="text-xs text-zinc-400 mt-1 leading-relaxed max-w-sm">
               {mode === "locked"
-                ? "Masukkan PIN / Passphrase untuk membuka akses kontainer & Cloud KV."
-                : "Lindungi cookie sesi kontainer CTR-XX & Shared Cortex di Cloudflare Edge."}
+                ? "Masukkan PIN atau passphrase untuk membuka kontainer akun & Cloud KV."
+                : "Lindungi cookie sesi kontainer CTR-XX & Shared Cortex Anda di Cloudflare Edge."}
             </p>
           </div>
         </div>
@@ -169,7 +206,7 @@ export function EdgePinLockOverlay({
           <div>
             <label
               htmlFor="edge-pin-input"
-              className="block text-xs font-medium text-zinc-300 mb-1"
+              className="block text-xs font-medium text-zinc-300 mb-1.5"
             >
               {mode === "locked"
                 ? "PIN / Passphrase Operator"
@@ -182,7 +219,7 @@ export function EdgePinLockOverlay({
               value={pin}
               onChange={(e) => setPin(e.target.value)}
               placeholder="Masukkan PIN atau passphrase..."
-              className="w-full px-3.5 py-2.5 text-sm bg-zinc-950 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full px-4 py-2.5 text-sm bg-zinc-950/80 border border-white/15 rounded-2xl text-zinc-100 focus:outline-none"
             />
           </div>
 
@@ -190,7 +227,7 @@ export function EdgePinLockOverlay({
             <div>
               <label
                 htmlFor="edge-pin-confirm-input"
-                className="block text-xs font-medium text-zinc-300 mb-1"
+                className="block text-xs font-medium text-zinc-300 mb-1.5"
               >
                 Konfirmasi PIN / Passphrase
               </label>
@@ -200,7 +237,7 @@ export function EdgePinLockOverlay({
                 value={confirmPin}
                 onChange={(e) => setConfirmPin(e.target.value)}
                 placeholder="Ketik ulang PIN yang sama..."
-                className="w-full px-3.5 py-2.5 text-sm bg-zinc-950 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-full px-4 py-2.5 text-sm bg-zinc-950/80 border border-white/15 rounded-2xl text-zinc-100 focus:outline-none"
               />
             </div>
           )}
@@ -208,17 +245,17 @@ export function EdgePinLockOverlay({
           {error && (
             <div
               role="alert"
-              className="px-3 py-2 bg-rose-500/15 border border-rose-400/30 rounded-lg text-xs text-rose-200"
+              className="px-3.5 py-2.5 bg-rose-500/15 border border-rose-400/30 rounded-2xl text-xs text-rose-200"
             >
               {error}
             </div>
           )}
 
-          <div className="pt-1 space-y-2">
+          <div className="pt-1.5 space-y-2.5">
             <button
               type="submit"
               disabled={busy}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors disabled:opacity-50"
+              className="liquid-btn-primary w-full inline-flex items-center justify-center gap-2 px-5 py-3 text-xs font-semibold rounded-full disabled:opacity-50"
             >
               {mode === "locked" ? (
                 <>
@@ -237,9 +274,9 @@ export function EdgePinLockOverlay({
               <button
                 type="button"
                 onClick={onSkipFirstSetup}
-                className="w-full px-4 py-2 text-xs font-medium text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/70 rounded-lg transition-colors"
+                className="liquid-btn-glass w-full px-4 py-2.5 text-xs font-medium rounded-full"
               >
-                Lewati Sementara (Bisa Diatur Kapan Saja di Menu Pengaturan)
+                Lewati Sementara (Bisa Diatur di Menu Pengaturan)
               </button>
             )}
           </div>
@@ -252,6 +289,7 @@ export function EdgePinLockOverlay({
 interface SecurityAndSyncModalProps {
   open: boolean;
   initialTab?: "security" | "sync" | "prompts";
+  themeMode: MuseThemeMode;
   pinConfigured: boolean;
   cloudSyncEnabled: boolean;
   syncNotesToCloud: boolean;
@@ -262,6 +300,7 @@ interface SecurityAndSyncModalProps {
   sharedCortex: SharedCortexState;
   pwaInstallPrompt: BeforeInstallPromptEvent | null;
   onClose: () => void;
+  onChangeThemeMode: (mode: MuseThemeMode) => void;
   onPinStateChanged: (nextPinConfigured: boolean, nextAuthenticated: boolean) => void;
   onToggleCloudSync: (enabled: boolean) => void;
   onToggleSyncNotesToCloud: (enabled: boolean) => void;
@@ -276,6 +315,7 @@ interface SecurityAndSyncModalProps {
 export function SecurityAndSyncModal({
   open,
   initialTab = "security",
+  themeMode,
   pinConfigured,
   cloudSyncEnabled,
   syncNotesToCloud,
@@ -286,6 +326,7 @@ export function SecurityAndSyncModal({
   sharedCortex,
   pwaInstallPrompt,
   onClose,
+  onChangeThemeMode,
   onPinStateChanged,
   onToggleCloudSync,
   onToggleSyncNotesToCloud,
@@ -461,73 +502,76 @@ export function SecurityAndSyncModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="settings-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center liquid-modal-backdrop p-4 overflow-y-auto"
     >
-      <div className="bg-zinc-900 border border-white/15 rounded-2xl max-w-2xl w-full overflow-hidden my-8">
-        <div className="px-6 py-4 bg-zinc-950/80 border-b border-white/10 flex items-center justify-between gap-4">
+      <div className="liquid-glass-modal rounded-3xl max-w-2xl w-full overflow-hidden my-8">
+        <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between gap-4">
           <div>
             <h2
               id="settings-modal-title"
               className="text-base font-semibold text-zinc-100"
             >
-              Pengaturan Aplikasi, PIN Keamanan & Cloud Sync (v5.2)
+              Pengaturan Aplikasi, Tema Liquid Glass & PIN Edge
             </h2>
             <p className="text-xs text-zinc-400 mt-0.5">
-              Kelola proteksi PIN Edge, sinkronisasi lintas perangkat di MUSEHUB_KV,
-              Prompt Vault, dan aplikasi mandiri PWA.
+              Kelola tampilan Light/Dark Liquid Glass, proteksi PIN Cloudflare Edge,
+              Cloud Sync KV, dan Prompt Vault.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Tutup pengaturan"
-            className="p-1.5 text-zinc-400 hover:text-zinc-100 rounded-lg"
+            className="p-1.5 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70 rounded-full transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="px-6 pt-3 bg-zinc-950/40 border-b border-white/10 flex items-center gap-2 overflow-x-auto">
-          <button
-            type="button"
-            onClick={() => setTab("security")}
-            className={`px-3.5 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap ${
-              tab === "security"
-                ? "border-indigo-500 text-zinc-100"
-                : "border-transparent text-zinc-400 hover:text-zinc-200"
-            }`}
-          >
-            Keamanan PIN Edge
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab("sync")}
-            className={`px-3.5 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap ${
-              tab === "sync"
-                ? "border-indigo-500 text-zinc-100"
-                : "border-transparent text-zinc-400 hover:text-zinc-200"
-            }`}
-          >
-            Cloud Sync KV & PWA
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab("prompts")}
-            className={`px-3.5 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap ${
-              tab === "prompts"
-                ? "border-indigo-500 text-zinc-100"
-                : "border-transparent text-zinc-400 hover:text-zinc-200"
-            }`}
-          >
-            Prompt Vault ({promptTemplates.length})
-          </button>
+        {/* Apple Segmented Control Tabs */}
+        <div className="px-6 py-3 border-b border-white/10">
+          <div className="inline-flex items-center p-1 rounded-full liquid-segmented-track w-full sm:w-auto overflow-x-auto">
+            <button
+              type="button"
+              onClick={() => setTab("security")}
+              className={`flex-1 sm:flex-initial px-4 py-1.5 text-xs font-medium rounded-full transition-all whitespace-nowrap ${
+                tab === "security"
+                  ? "liquid-segmented-pill font-semibold"
+                  : "text-zinc-400 hover:text-zinc-100"
+              }`}
+            >
+              Tema & PIN Edge
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("sync")}
+              className={`flex-1 sm:flex-initial px-4 py-1.5 text-xs font-medium rounded-full transition-all whitespace-nowrap ${
+                tab === "sync"
+                  ? "liquid-segmented-pill font-semibold"
+                  : "text-zinc-400 hover:text-zinc-100"
+              }`}
+            >
+              Cloud Sync KV & PWA
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("prompts")}
+              className={`flex-1 sm:flex-initial px-4 py-1.5 text-xs font-medium rounded-full transition-all whitespace-nowrap ${
+                tab === "prompts"
+                  ? "liquid-segmented-pill font-semibold"
+                  : "text-zinc-400 hover:text-zinc-100"
+              }`}
+            >
+              Prompt Vault ({promptTemplates.length})
+            </button>
+          </div>
         </div>
 
         <div className="p-6 space-y-5 max-h-[75vh] overflow-y-auto">
           {feedback && (
             <div
               role={feedback.ok ? "status" : "alert"}
-              className={`px-3.5 py-2.5 rounded-lg text-xs border flex items-center gap-2 ${
+              className={`px-4 py-2.5 rounded-2xl text-xs border flex items-center gap-2 ${
                 feedback.ok
                   ? "bg-emerald-500/15 border-emerald-400/30 text-emerald-200"
                   : "bg-rose-500/15 border-rose-400/30 text-rose-200"
@@ -540,7 +584,65 @@ export function SecurityAndSyncModal({
 
           {tab === "security" && (
             <div className="space-y-5">
-              <div className="p-4 bg-zinc-950/80 border border-white/10 rounded-xl flex flex-wrap items-center justify-between gap-3">
+              {/* Apple Appearance Dual-Theme Liquid Glass Selector */}
+              <div className="p-4 bg-zinc-950/60 border border-white/10 rounded-2xl space-y-3">
+                <div>
+                  <div className="text-xs font-semibold text-zinc-100">
+                    Tema Tampilan Apple Liquid Glass
+                  </div>
+                  <div className="text-[11px] text-zinc-400 mt-0.5">
+                    Pilih nuansa kaca optik translusen yang paling nyaman untuk mata Anda.
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => onChangeThemeMode("light")}
+                    className={`p-3.5 rounded-2xl border text-left transition-all flex items-center gap-3 ${
+                      themeMode === "light"
+                        ? "bg-indigo-500/15 border-indigo-400/45 ring-2 ring-indigo-500/30"
+                        : "bg-zinc-900/65 border-white/10 hover:border-white/25"
+                    }`}
+                  >
+                    <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-amber-400 shrink-0">
+                      <Sun className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-zinc-100">
+                        Light Liquid Glass
+                      </div>
+                      <div className="text-[11px] text-zinc-400 truncate">
+                        Daylight Frosted Quartz
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onChangeThemeMode("dark")}
+                    className={`p-3.5 rounded-2xl border text-left transition-all flex items-center gap-3 ${
+                      themeMode === "dark"
+                        ? "bg-indigo-500/15 border-indigo-400/45 ring-2 ring-indigo-500/30"
+                        : "bg-zinc-900/65 border-white/10 hover:border-white/25"
+                    }`}
+                  >
+                    <div className="w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-400/30 flex items-center justify-center text-indigo-400 shrink-0">
+                      <Moon className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-zinc-100">
+                        Dark Liquid Glass
+                      </div>
+                      <div className="text-[11px] text-zinc-400 truncate">
+                        Midnight Spatial Obsidian
+                      </div>
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-4 bg-zinc-950/60 border border-white/10 rounded-2xl flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <KeyRound className="w-5 h-5 text-indigo-400 shrink-0" />
                   <div>
@@ -567,7 +669,7 @@ export function SecurityAndSyncModal({
                     type="button"
                     disabled={secBusy}
                     onClick={() => void handleLockSessionNow()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 rounded-lg transition-colors whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 rounded-full transition-colors whitespace-nowrap"
                   >
                     <LogOut className="w-3.5 h-3.5" />
                     Kunci Sesi Sekarang
@@ -590,7 +692,7 @@ export function SecurityAndSyncModal({
                       value={currentPin}
                       onChange={(e) => setCurrentPin(e.target.value)}
                       placeholder="Masukkan PIN aktif saat ini..."
-                      className="w-full px-3 py-2 text-sm bg-zinc-950 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      className="w-full px-3.5 py-2 text-sm bg-zinc-950/80 border border-white/15 rounded-xl text-zinc-100 focus:outline-none"
                     />
                   </div>
                 )}
@@ -611,7 +713,7 @@ export function SecurityAndSyncModal({
                       value={newPin}
                       onChange={(e) => setNewPin(e.target.value)}
                       placeholder="Contoh: 849201 atau frasa sandi"
-                      className="w-full px-3 py-2 text-sm bg-zinc-950 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      className="w-full px-3.5 py-2 text-sm bg-zinc-950/80 border border-white/15 rounded-xl text-zinc-100 focus:outline-none"
                     />
                   </div>
 
@@ -628,7 +730,7 @@ export function SecurityAndSyncModal({
                       value={confirmNewPin}
                       onChange={(e) => setConfirmNewPin(e.target.value)}
                       placeholder="Ulangi PIN baru..."
-                      className="w-full px-3 py-2 text-sm bg-zinc-950 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      className="w-full px-3.5 py-2 text-sm bg-zinc-950/80 border border-white/15 rounded-xl text-zinc-100 focus:outline-none"
                     />
                   </div>
                 </div>
@@ -639,7 +741,7 @@ export function SecurityAndSyncModal({
                       type="button"
                       disabled={secBusy}
                       onClick={() => void handleRemovePin()}
-                      className="px-3.5 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/15 border border-rose-400/25 rounded-lg transition-colors"
+                      className="px-4 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/15 border border-rose-400/25 rounded-full transition-colors"
                     >
                       Nonaktifkan Proteksi PIN
                     </button>
@@ -650,7 +752,7 @@ export function SecurityAndSyncModal({
                   <button
                     type="submit"
                     disabled={secBusy}
-                    className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors disabled:opacity-50"
+                    className="liquid-btn-primary px-5 py-2 text-xs font-semibold rounded-full disabled:opacity-50"
                   >
                     {secBusy
                       ? "Menyimpan..."
@@ -665,7 +767,7 @@ export function SecurityAndSyncModal({
 
           {tab === "sync" && (
             <div className="space-y-5">
-              <div className="p-4 bg-zinc-950/80 border border-white/10 rounded-xl space-y-3.5">
+              <div className="p-4 bg-zinc-950/60 border border-white/10 rounded-2xl space-y-3.5">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-2.5">
                     <Cloud className="w-5 h-5 text-cyan-400 shrink-0" />
@@ -726,7 +828,7 @@ export function SecurityAndSyncModal({
                       const res = await onPushCloudSyncNow();
                       notify(res.ok, res.message);
                     }}
-                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors"
+                    className="liquid-btn-primary inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-full"
                   >
                     <Cloud className="w-3.5 h-3.5" />
                     Simpan ke Cloud KV Sekarang
@@ -737,7 +839,7 @@ export function SecurityAndSyncModal({
                       const res = await onPullCloudSyncNow();
                       notify(res.ok, res.message);
                     }}
-                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-white/10 rounded-lg transition-colors"
+                    className="liquid-btn-glass inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium rounded-full"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                     Tarik Snapshot dari Cloud KV
@@ -745,7 +847,7 @@ export function SecurityAndSyncModal({
                 </div>
               </div>
 
-              <div className="p-4 bg-zinc-950/80 border border-white/10 rounded-xl flex flex-wrap items-center justify-between gap-3">
+              <div className="p-4 bg-zinc-950/60 border border-white/10 rounded-2xl flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="text-xs font-semibold text-zinc-100">
                     Aplikasi Mandiri Desktop & Perangkat (PWA)
@@ -758,7 +860,7 @@ export function SecurityAndSyncModal({
                   <button
                     type="button"
                     onClick={() => void onTriggerPwaInstall()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-full transition-colors whitespace-nowrap"
                   >
                     <Download className="w-3.5 h-3.5" />
                     Install Aplikasi Sekarang
@@ -787,7 +889,7 @@ export function SecurityAndSyncModal({
                   value={tplObjective}
                   onChange={(e) => setTplObjective(e.target.value)}
                   placeholder="Contoh: Optimasi modul sinkronisasi sesi multi-akun..."
-                  className="w-full px-3 py-2 text-xs bg-zinc-950 border border-white/15 rounded-lg text-zinc-100"
+                  className="w-full px-3.5 py-2 text-xs bg-zinc-950/80 border border-white/15 rounded-xl text-zinc-100"
                 />
               </div>
 
@@ -797,7 +899,7 @@ export function SecurityAndSyncModal({
                   return (
                     <div
                       key={tpl.id}
-                      className="p-3.5 bg-zinc-950/80 border border-white/10 rounded-xl space-y-2"
+                      className="p-3.5 bg-zinc-950/60 border border-white/10 rounded-2xl space-y-2"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
@@ -822,7 +924,7 @@ export function SecurityAndSyncModal({
                               onApplyPromptToActiveTab(rendered);
                               onClose();
                             }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-md"
+                            className="liquid-btn-primary inline-flex items-center gap-1 px-3 py-1 text-xs font-medium rounded-full"
                           >
                             <Sparkles className="w-3 h-3" />
                             Suntikkan ke Tab
@@ -844,7 +946,7 @@ export function SecurityAndSyncModal({
                                   : "Gagal menyalin ke papan klip."
                               );
                             }}
-                            className="p-1.5 text-zinc-300 hover:bg-zinc-800 rounded-md"
+                            className="p-1.5 text-zinc-300 hover:bg-zinc-800 rounded-full"
                             aria-label={`Salin prompt ${tpl.title}`}
                           >
                             <Copy className="w-3.5 h-3.5" />
@@ -853,7 +955,7 @@ export function SecurityAndSyncModal({
                             <button
                               type="button"
                               onClick={() => onDeletePromptTemplate(tpl.id)}
-                              className="p-1.5 text-zinc-400 hover:text-rose-300 rounded-md"
+                              className="p-1.5 text-zinc-400 hover:text-rose-300 rounded-full"
                               aria-label={`Hapus template ${tpl.title}`}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -868,7 +970,7 @@ export function SecurityAndSyncModal({
 
               <form
                 onSubmit={handleAddTemplate}
-                className="p-4 bg-zinc-950/80 border border-white/10 rounded-xl space-y-3"
+                className="p-4 bg-zinc-950/60 border border-white/10 rounded-2xl space-y-3"
               >
                 <div className="text-xs font-semibold text-zinc-100">
                   Tambah Template Prompt Baru ke Vault
@@ -879,14 +981,14 @@ export function SecurityAndSyncModal({
                     value={tplTitle}
                     onChange={(e) => setTplTitle(e.target.value)}
                     placeholder="Judul template..."
-                    className="sm:col-span-8 px-3 py-1.5 text-xs bg-zinc-900 border border-white/15 rounded-lg text-zinc-100"
+                    className="sm:col-span-8 px-3.5 py-1.5 text-xs bg-zinc-900 border border-white/15 rounded-xl text-zinc-100"
                   />
                   <select
                     value={tplCategory}
                     onChange={(e) =>
                       setTplCategory(e.target.value as PromptCategory)
                     }
-                    className="sm:col-span-4 px-2.5 py-1.5 text-xs bg-zinc-900 border border-white/15 rounded-lg text-zinc-100"
+                    className="sm:col-span-4 px-2.5 py-1.5 text-xs bg-zinc-900 border border-white/15 rounded-xl text-zinc-100"
                   >
                     {(
                       Object.keys(PROMPT_CATEGORY_LABELS) as PromptCategory[]
@@ -902,11 +1004,11 @@ export function SecurityAndSyncModal({
                   value={tplContent}
                   onChange={(e) => setTplContent(e.target.value)}
                   placeholder="Tulis template prompt (mendukung variabel {{CONTAINER_ID}}, {{ACCOUNT_NAME}}, {{BOOTSTRAP_PACKET}}, {{OBJECTIVE}})..."
-                  className="w-full px-3 py-2 text-xs bg-zinc-900 border border-white/15 rounded-lg text-zinc-100"
+                  className="w-full px-3.5 py-2 text-xs bg-zinc-900 border border-white/15 rounded-xl text-zinc-100"
                 />
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg"
+                  className="liquid-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-full"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Simpan ke Prompt Vault

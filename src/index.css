@@ -2,22 +2,446 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display",
+    "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text",
+    "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular,
+    Menlo, monospace;
+}
+
+/* ==========================================================================
+   APPLE HUMAN INTERFACE & LIQUID GLASS DESIGN SYSTEM (DARK & LIGHT THEMES)
+   Inspired by macOS Tahoe, iOS 26 & visionOS Optical Translucent Materials
+   ========================================================================== */
+
+:root,
+html.theme-dark {
+  --lg-canvas-bg: #07090f;
+  --lg-ink-primary: #f5f7fa;
+  --lg-ink-secondary: #9aa4b8;
+  --lg-surface-glass: rgba(20, 24, 35, 0.62);
+  --lg-surface-glass-strong: rgba(24, 29, 42, 0.78);
+  --lg-surface-sidebar: rgba(16, 20, 30, 0.68);
+  --lg-surface-topbar: rgba(18, 22, 33, 0.66);
+  --lg-surface-well: rgba(9, 12, 19, 0.62);
+  --lg-surface-pill: rgba(255, 255, 255, 0.085);
+  --lg-surface-pill-active: rgba(255, 255, 255, 0.145);
+  --lg-border-hairline: rgba(255, 255, 255, 0.11);
+  --lg-border-strong: rgba(255, 255, 255, 0.19);
+  --lg-specular-top: rgba(255, 255, 255, 0.17);
+  --lg-specular-bottom: rgba(255, 255, 255, 0.03);
+  --lg-shadow-card: 0 18px 40px -14px rgba(0, 0, 0, 0.56),
+    0 2px 8px -2px rgba(0, 0, 0, 0.35);
+  --lg-shadow-floating: 0 24px 56px -14px rgba(0, 0, 0, 0.68),
+    0 4px 16px -4px rgba(0, 0, 0, 0.44);
+  --lg-shadow-pill: 0 2px 10px -2px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.22);
+  --lg-backdrop-scrim: rgba(3, 6, 13, 0.58);
+  --lg-accent-gradient: linear-gradient(180deg, #3b82f6 0%, #4f46e5 100%);
+  --lg-accent-gradient-hover: linear-gradient(180deg, #4f8ff7 0%, #5b52f0 100%);
+  --lg-accent-shadow: 0 8px 22px -6px rgba(59, 130, 246, 0.48),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.34);
+  --lg-orb-1: rgba(10, 132, 255, 0.16);
+  --lg-orb-2: rgba(94, 92, 230, 0.14);
+  --lg-orb-3: rgba(50, 173, 230, 0.09);
+  --lg-scrollbar-thumb: rgba(255, 255, 255, 0.16);
+}
+
+html.theme-light {
+  --lg-canvas-bg: #edf1f7;
+  --lg-ink-primary: #141824;
+  --lg-ink-secondary: #536178;
+  --lg-surface-glass: rgba(255, 255, 255, 0.68);
+  --lg-surface-glass-strong: rgba(255, 255, 255, 0.84);
+  --lg-surface-sidebar: rgba(255, 255, 255, 0.66);
+  --lg-surface-topbar: rgba(255, 255, 255, 0.7);
+  --lg-surface-well: rgba(237, 242, 249, 0.78);
+  --lg-surface-pill: rgba(15, 23, 42, 0.055);
+  --lg-surface-pill-active: rgba(255, 255, 255, 0.94);
+  --lg-border-hairline: rgba(15, 23, 42, 0.085);
+  --lg-border-strong: rgba(15, 23, 42, 0.14);
+  --lg-specular-top: rgba(255, 255, 255, 0.95);
+  --lg-specular-bottom: rgba(255, 255, 255, 0.45);
+  --lg-shadow-card: 0 14px 34px -12px rgba(15, 23, 42, 0.085),
+    0 2px 6px -1px rgba(15, 23, 42, 0.04);
+  --lg-shadow-floating: 0 26px 60px -16px rgba(15, 23, 42, 0.16),
+    0 6px 18px -4px rgba(15, 23, 42, 0.07);
+  --lg-shadow-pill: 0 2px 8px -1px rgba(15, 23, 42, 0.09),
+    0 1px 2px 0 rgba(15, 23, 42, 0.05),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.98);
+  --lg-backdrop-scrim: rgba(15, 23, 42, 0.28);
+  --lg-accent-gradient: linear-gradient(180deg, #0077ed 0%, #3b5bfd 100%);
+  --lg-accent-gradient-hover: linear-gradient(180deg, #1483f3 0%, #4b69fe 100%);
+  --lg-accent-shadow: 0 8px 20px -6px rgba(0, 113, 227, 0.36),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.38);
+  --lg-orb-1: rgba(0, 122, 255, 0.12);
+  --lg-orb-2: rgba(88, 86, 214, 0.09);
+  --lg-orb-3: rgba(50, 173, 230, 0.1);
+  --lg-scrollbar-thumb: rgba(15, 23, 42, 0.18);
+
+  /* Semantic Tailwind v4 Token Remapping for Crisp Daylight Contrast Across All Views */
+  --color-zinc-100: #111827;
+  --color-zinc-200: #1e293b;
+  --color-zinc-300: #334155;
+  --color-zinc-400: #526077;
+  --color-zinc-500: #64748b;
+  --color-zinc-600: #94a3b8;
+  --color-zinc-700: #d5dce8;
+  --color-zinc-800: #e5eaf2;
+  --color-zinc-900: #ffffff;
+  --color-zinc-950: #f0f4fa;
+
+  /* Daylight-accessible Accent Ink & Status Badges */
+  --color-indigo-200: #312e81;
+  --color-indigo-300: #3730a3;
+  --color-indigo-400: #4338ca;
+  --color-indigo-500: #3b5bfd;
+  --color-indigo-600: #0071e3;
+
+  --color-cyan-200: #155e75;
+  --color-cyan-300: #0e7490;
+  --color-cyan-400: #0284c7;
+
+  --color-emerald-200: #065f46;
+  --color-emerald-300: #047857;
+  --color-emerald-400: #059669;
+
+  --color-amber-100: #78350f;
+  --color-amber-200: #92400e;
+  --color-amber-300: #b45309;
+  --color-amber-400: #d97706;
+
+  --color-rose-200: #9f1239;
+  --color-rose-300: #be123c;
+  --color-rose-400: #e11d48;
+
+  --color-violet-200: #5b21b6;
+  --color-violet-300: #6d28d9;
+  --color-violet-400: #7c3aed;
 }
 
 @layer base {
   html {
     font-family: var(--font-sans);
-    color: #f4f4f5;
-    background-color: #090b10;
-    color-scheme: dark;
+    color: var(--lg-ink-primary);
+    background-color: var(--lg-canvas-bg);
+    letter-spacing: -0.011em;
+    transition: background-color 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      color 220ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  h1, h2, h3, h4 {
-    font-family: var(--font-display);
+  body {
+    background-color: var(--lg-canvas-bg);
+    color: var(--lg-ink-primary);
+    min-height: 100vh;
+    overflow-x: hidden;
   }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    letter-spacing: -0.022em;
+  }
+
+  /* Minimal Apple Scrollbars */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--lg-scrollbar-thumb) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: var(--lg-scrollbar-thumb);
+    border-radius: 9999px;
+  }
+}
+
+/* ==========================================================================
+   OPTICAL REFRACTION BACKGROUND STAGE
+   ========================================================================== */
+
+.liquid-ambient-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  background:
+    radial-gradient(
+      68rem 44rem at 8% -6%,
+      var(--lg-orb-1),
+      transparent 64%
+    ),
+    radial-gradient(
+      56rem 42rem at 94% 4%,
+      var(--lg-orb-2),
+      transparent 62%
+    ),
+    radial-gradient(
+      54rem 38rem at 52% 104%,
+      var(--lg-orb-3),
+      transparent 65%
+    ),
+    var(--lg-canvas-bg);
+}
+
+/* ==========================================================================
+   APPLE LIQUID GLASS SURFACES, FLOATING DOCKS & SEGMENTED PILLS
+   ========================================================================== */
+
+.liquid-glass-sidebar {
+  background: var(--lg-surface-sidebar);
+  -webkit-backdrop-filter: blur(34px) saturate(195%);
+  backdrop-filter: blur(34px) saturate(195%);
+  border: 1px solid var(--lg-border-hairline);
+  box-shadow:
+    inset 0 1px 0 0 var(--lg-specular-top),
+    inset 0 -1px 0 0 var(--lg-specular-bottom),
+    var(--lg-shadow-card);
+}
+
+.liquid-glass-topbar {
+  background: var(--lg-surface-topbar);
+  -webkit-backdrop-filter: blur(30px) saturate(195%);
+  backdrop-filter: blur(30px) saturate(195%);
+  border: 1px solid var(--lg-border-hairline);
+  box-shadow:
+    inset 0 1px 0 0 var(--lg-specular-top),
+    var(--lg-shadow-card);
+}
+
+.liquid-glass-panel {
+  background: var(--lg-surface-glass);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
+  backdrop-filter: blur(28px) saturate(190%);
+  border: 1px solid var(--lg-border-hairline);
+  box-shadow:
+    inset 0 1px 0 0 var(--lg-specular-top),
+    inset 0 -1px 0 0 var(--lg-specular-bottom),
+    var(--lg-shadow-card);
+}
+
+.liquid-glass-modal {
+  background: var(--lg-surface-glass-strong);
+  -webkit-backdrop-filter: blur(38px) saturate(200%);
+  backdrop-filter: blur(38px) saturate(200%);
+  border: 1px solid var(--lg-border-strong);
+  box-shadow:
+    inset 0 1px 0 0 var(--lg-specular-top),
+    var(--lg-shadow-floating);
+}
+
+.liquid-modal-backdrop {
+  background: var(--lg-backdrop-scrim);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  backdrop-filter: blur(14px) saturate(140%);
+}
+
+/* Apple Segmented Control Track & Active Raised Liquid Glass Pill */
+.liquid-segmented-track {
+  background: var(--lg-surface-pill);
+  border: 1px solid var(--lg-border-hairline);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.liquid-segmented-pill {
+  background: var(--lg-surface-pill-active);
+  color: var(--lg-ink-primary);
+  box-shadow: var(--lg-shadow-pill);
+}
+
+/* Apple Luminous Primary Capsule CTA */
+.liquid-btn-primary {
+  background-image: var(--lg-accent-gradient);
+  color: #ffffff !important;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: var(--lg-accent-shadow);
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms ease,
+    filter 180ms ease;
+}
+
+.liquid-btn-primary:hover:not(:disabled) {
+  background-image: var(--lg-accent-gradient-hover);
+  filter: brightness(1.03);
+}
+
+.liquid-btn-primary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+/* Apple Translucent Glass Pill Button */
+.liquid-btn-glass {
+  background: var(--lg-surface-pill);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  backdrop-filter: blur(18px) saturate(180%);
+  color: var(--lg-ink-primary);
+  border: 1px solid var(--lg-border-hairline);
+  box-shadow: inset 0 1px 0 0 var(--lg-specular-top);
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 180ms ease,
+    border-color 180ms ease;
+}
+
+.liquid-btn-glass:hover:not(:disabled) {
+  background: var(--lg-surface-pill-active);
+  border-color: var(--lg-border-strong);
+}
+
+.liquid-btn-glass:active:not(:disabled) {
+  transform: scale(0.982);
+}
+
+/* Safari macOS Tahoe Translucent Omnibox Capsule */
+.liquid-safari-omnibox {
+  background: var(--lg-surface-well);
+  border: 1px solid var(--lg-border-hairline);
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.06),
+    0 1px 0 0 var(--lg-specular-bottom);
+  transition: border-color 180ms ease, box-shadow 180ms ease,
+    background-color 180ms ease;
+}
+
+.liquid-safari-omnibox:focus-within {
+  border-color: rgba(0, 113, 227, 0.55);
+  box-shadow:
+    0 0 0 3.5px rgba(0, 113, 227, 0.18),
+    inset 0 1px 0 0 var(--lg-specular-top);
+}
+
+/* ==========================================================================
+   UNIVERSAL LIQUID GLASS PROMOTION FOR ALL WORKSPACE CARDS, INPUTS & MODALS
+   ========================================================================== */
+
+main section[class*="rounded-xl"],
+main section[class*="rounded-2xl"],
+main article[class*="rounded-xl"],
+main article[class*="rounded-2xl"] {
+  background: var(--lg-surface-glass);
+  -webkit-backdrop-filter: blur(26px) saturate(185%);
+  backdrop-filter: blur(26px) saturate(185%);
+  border-color: var(--lg-border-hairline);
+  border-radius: 1.25rem;
+  box-shadow:
+    inset 0 1px 0 0 var(--lg-specular-top),
+    var(--lg-shadow-card);
+  transition: border-color 200ms ease, box-shadow 220ms ease;
+}
+
+main article[class*="rounded-xl"]:hover,
+main article[class*="rounded-2xl"]:hover {
+  border-color: var(--lg-border-strong);
+}
+
+/* Crisp Tactile Apple Form Controls Across All Views */
+input:not([type="checkbox"]):not([type="radio"]):not([class*="bg-transparent"]),
+textarea:not([class*="bg-transparent"]),
+select:not([class*="bg-transparent"]) {
+  border-radius: 0.75rem;
+  transition: border-color 160ms ease, box-shadow 160ms ease,
+    background-color 160ms ease;
+}
+
+input:not([type="checkbox"]):not([type="radio"]):not([class*="bg-transparent"]):focus,
+textarea:not([class*="bg-transparent"]):focus,
+select:not([class*="bg-transparent"]):focus {
+  border-color: rgba(0, 113, 227, 0.6) !important;
+  box-shadow: 0 0 0 3.5px rgba(0, 113, 227, 0.18) !important;
+  outline: none !important;
+}
+
+/* ==========================================================================
+   LIGHT-MODE PRECISION OVERRIDES (BORDERS, DIVIDERS, SCRIMS & CONTRAST)
+   ========================================================================== */
+
+html.theme-light .border-white\/5 {
+  border-color: rgba(15, 23, 42, 0.05);
+}
+
+html.theme-light .border-white\/10 {
+  border-color: rgba(15, 23, 42, 0.085);
+}
+
+html.theme-light .border-white\/15 {
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+html.theme-light .border-white\/20 {
+  border-color: rgba(15, 23, 42, 0.16);
+}
+
+html.theme-light :where(.divide-white\/10 > :not(:last-child)) {
+  border-color: rgba(15, 23, 42, 0.085);
+}
+
+html.theme-light .hover\:border-white\/20:hover,
+html.theme-light .hover\:border-white\/25:hover {
+  border-color: rgba(15, 23, 42, 0.22);
+}
+
+html.theme-light .bg-\[\#090B10\],
+html.theme-light .bg-\[\#090B10\]\/95 {
+  background-color: rgba(237, 241, 247, 0.92);
+}
+
+html.theme-light .bg-black\/65,
+html.theme-light .bg-black\/70,
+html.theme-light .bg-black\/75 {
+  background-color: rgba(15, 23, 42, 0.28);
+}
+
+html.theme-light .text-zinc-950 {
+  color: #18181b;
+}
+
+html.theme-light select option {
+  background-color: #ffffff;
+  color: #0f172a;
+}
+
+html.theme-dark select option {
+  background-color: #141824;
+  color: #f5f7fa;
+}
+
+/* Keep secondary button hover ink dark in Light Mode while preserving white ink on solid primary buttons */
+html.theme-light
+  .hover\:text-white:hover:not([class*="bg-indigo-600"]):not(
+    [class*="bg-emerald-600"]
+  ):not([class*="bg-rose-600"]):not([class*="bg-amber-600"]):not(
+    [class*="bg-cyan-600"]
+  ):not(.liquid-btn-primary) {
+  color: #0f172a;
+}
+
+/* Luminous Glass Treatment on Primary Indigo CTA Buttons Across All Views */
+button[class*="bg-indigo-600"] {
+  background-image: var(--lg-accent-gradient);
+  box-shadow: var(--lg-accent-shadow);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 180ms ease,
+    box-shadow 180ms ease;
+}
+
+button[class*="bg-indigo-600"]:hover:not(:disabled) {
+  filter: brightness(1.04);
+}
+
+button[class*="bg-indigo-600"]:active:not(:disabled) {
+  transform: scale(0.985);
 }
 
 .tabular-nums {

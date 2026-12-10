@@ -12,9 +12,11 @@ import {
   Cpu,
   FileText,
   Globe,
+  Layers,
   LayoutGrid,
   Lock,
   Menu,
+  Moon,
   NotebookPen,
   PanelLeftClose,
   PanelLeftOpen,
@@ -24,6 +26,7 @@ import {
   Search,
   Settings,
   ShieldAlert,
+  Sun,
   Users,
   X,
 } from "lucide-react";
@@ -108,6 +111,12 @@ import {
   isAccountInCooldown,
   planQuotaFailover,
 } from "./utils/v52FeaturesLogic";
+import type { MuseThemeMode } from "./utils/themeLogic";
+import {
+  applyThemeToDocument,
+  loadInitialThemeMode,
+  toggleThemeMode,
+} from "./utils/themeLogic";
 import { MuseBrowserView } from "./components/MuseBrowserView";
 import { MultiSessionWorkspace } from "./components/MultiSessionWorkspace";
 import { MuseChatBridgeView } from "./components/MuseChatBridgeView";
@@ -363,6 +372,9 @@ function getInitialSectionFromUrl(): ActiveSection {
 export default function App() {
   const [initial] = useState<PersistedWorkspaceState>(() => loadInitialState());
   const [initialSyncPrefs] = useState(() => loadCloudSyncPrefs());
+  const [themeMode, setThemeMode] = useState<MuseThemeMode>(() =>
+    loadInitialThemeMode()
+  );
 
   const [activeSection, setActiveSection] = useState<ActiveSection>(() =>
     getInitialSectionFromUrl()
@@ -407,7 +419,7 @@ export default function App() {
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
 
-  // v5.2 Edge PIN Security Gate, Cloud KV Sync, Iframe Inject Bridge & PWA State
+  // Edge PIN Security Gate, Cloud KV Sync, Iframe Inject Bridge & PWA State
   const [authLoaded, setAuthLoaded] = useState(false);
   const [pinConfigured, setPinConfigured] = useState(false);
   const [authenticated, setAuthenticated] = useState(true);
@@ -493,6 +505,19 @@ export default function App() {
   const activeAccount =
     accounts.find((a) => a.id === activeTabAccountId) ?? accounts[0] ?? null;
 
+  // Apply Dark / Light Liquid Glass theme to <html> & <meta name="theme-color">
+  useEffect(() => {
+    applyThemeToDocument(themeMode);
+  }, [themeMode]);
+
+  const handleSetThemeMode = (nextMode: MuseThemeMode) => {
+    setThemeMode(nextMode);
+  };
+
+  const handleToggleThemeMode = () => {
+    setThemeMode((prev) => toggleThemeMode(prev));
+  };
+
   const recordApiUsage = (estimatedTokens: number) => {
     const safeTokens = Math.max(1, Math.round(estimatedTokens));
     setSessionTelemetry((prev) => ({
@@ -509,7 +534,6 @@ export default function App() {
     pausePerTurnRef.current = pausePerTurn;
   }, [pausePerTurn]);
 
-  // Persist Cloud Sync preferences locally
   useEffect(() => {
     try {
       window.localStorage.setItem(
@@ -521,7 +545,6 @@ export default function App() {
     }
   }, [cloudSyncEnabled, syncNotesToCloud]);
 
-  // Persist workspace state locally
   useEffect(() => {
     try {
       const hasContent =
@@ -937,7 +960,7 @@ export default function App() {
     setMobileDrawerOpen(false);
   };
 
-  // --- v5.2 Prompt Vault & 1-Click Iframe Inject Handlers ---
+  // --- Prompt Vault & 1-Click Iframe Inject Handlers ---
   const handleCreatePromptTemplate = (input: NewPromptTemplateInput) => {
     const created = createPromptTemplate(input, nowTime());
     setPromptTemplates((prev) => [...prev, created]);
@@ -970,7 +993,7 @@ export default function App() {
     });
   };
 
-  // --- v5.2 Hot-Swap Quota Failover & Cooldown Handler ---
+  // --- Hot-Swap Quota Failover & Cooldown Handler ---
   const handleTriggerQuotaFailover = (
     fromAccountId: string,
     cooldownMinutes: number,
@@ -1053,7 +1076,6 @@ export default function App() {
     setLoadingByAccount((prev) => ({ ...prev, [accountId]: false }));
   };
 
-  // --- Isolated Session AI Call (Uses composeEffectiveAgentMemory <= 5,700 chars + CSRF Header + AbortController) ---
   const requestIsolatedAccountReply = async (
     targetAccount: MuseAccount,
     currentHistory: SessionMessage[],
@@ -1279,7 +1301,7 @@ export default function App() {
     }
   };
 
-  // --- Muse Chat Bridge Execution (AbortController Brake + Per-Turn Confirmation + Telemetry) ---
+  // --- Muse Chat Bridge Execution ---
   const handleStopRelay = () => {
     relayStopRequestedRef.current = true;
     if (bridgeAbortControllerRef.current) {
@@ -2019,7 +2041,7 @@ export default function App() {
     }));
   };
 
-  // --- Account CRUD Handlers (Collision-Free Container Allocation + Cortex Inheritance) ---
+  // --- Account CRUD Handlers ---
   const handleSubmitAccountForm = (
     input: NewAccountInput,
     editingId?: string
@@ -2133,9 +2155,7 @@ export default function App() {
           "X-Requested-With": "MuseHub",
         },
         body: JSON.stringify({ containerId: targetAcc.containerId }),
-      }).catch(() => {
-        // Best-effort cleanup of server-side container cookie jar
-      });
+      }).catch(() => {});
     }
     setAccounts((prev) => prev.filter((a) => a.id !== accountId));
     setPaneAccountIds((prev) => prev.filter((id) => id !== accountId));
@@ -2286,7 +2306,7 @@ export default function App() {
     [accounts]
   );
 
-  // --- Standalone Personal Notes Handlers (Isolated from Automatic Muse AI Context) ---
+  // --- Standalone Personal Notes Handlers ---
   const handleCreateOperatorNote = (input: NewNoteInput) => {
     const ts = nowTime();
     const created = createOperatorNote(input, ts);
@@ -2314,7 +2334,7 @@ export default function App() {
     });
   };
 
-  // --- Workspace Backup Export & v5.2 Non-Destructive Smart Merge / Full Replace ---
+  // --- Workspace Backup Export & Smart Merge ---
   const handleExportWorkspaceJson = () => {
     const snapshot: PersistedWorkspaceState = {
       accounts,
@@ -2567,13 +2587,21 @@ export default function App() {
               ? "Catatan & Ide Pribadi"
               : "Manajer Kontainer Akun";
 
+  const topSegmentedItems: Array<{ key: ActiveSection; label: string }> = [
+    { key: "browser", label: "Browser Akun" },
+    { key: "workspace", label: "Ruang Kerja" },
+    { key: "bridge", label: "Muse Chat" },
+    { key: "cortex", label: "Memori Proyek" },
+    { key: "accounts", label: "Manajer Akun" },
+  ];
+
   const showPinLockOverlay = authLoaded && pinConfigured && !authenticated;
   const showFirstPinSetupOverlay =
     authLoaded && !pinConfigured && !skippedFirstPinSetup;
 
   const renderSidebarContent = (collapsed: boolean) => (
-    <div className="flex flex-col h-full bg-zinc-950 border-r border-white/10">
-      {/* Brand Wordmark + Collapse Toggle */}
+    <div className="flex flex-col h-full liquid-glass-sidebar rounded-3xl overflow-hidden">
+      {/* Apple macOS Tahoe Floating Sidebar Header */}
       <div
         className={`h-14 border-b border-white/10 flex items-center ${
           collapsed ? "justify-center px-2" : "justify-between px-4"
@@ -2587,9 +2615,12 @@ export default function App() {
               setActiveSection("browser");
               setMobileDrawerOpen(false);
             }}
-            className="text-base font-bold tracking-tight text-zinc-100 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2.5 text-sm font-semibold tracking-tight text-zinc-100 whitespace-nowrap shrink-0"
           >
-            MuseHub Studio
+            <span className="w-7 h-7 rounded-xl liquid-btn-primary flex items-center justify-center shrink-0">
+              <Layers className="w-3.5 h-3.5 text-white" />
+            </span>
+            <span>MuseHub Studio</span>
           </a>
         )}
 
@@ -2602,7 +2633,7 @@ export default function App() {
               : "Lipat bilah navigasi samping"
           }
           title={collapsed ? "Perluas Smart Rail" : "Lipat Smart Rail"}
-          className="hidden lg:inline-flex p-1.5 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900 rounded-lg transition-colors"
+          className="hidden lg:inline-flex p-1.5 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 rounded-full transition-colors"
         >
           {collapsed ? (
             <PanelLeftOpen className="w-4 h-4" />
@@ -2615,13 +2646,13 @@ export default function App() {
           type="button"
           onClick={() => setMobileDrawerOpen(false)}
           aria-label="Tutup navigasi samping"
-          className="lg:hidden p-1.5 text-zinc-400 hover:text-zinc-100 rounded-lg"
+          className="lg:hidden p-1.5 text-zinc-400 hover:text-zinc-100 rounded-full"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
 
-      {/* Command Palette Trigger */}
+      {/* Apple Spotlight Command Pill Trigger */}
       <div className="p-2.5 border-b border-white/10">
         <button
           type="button"
@@ -2632,16 +2663,16 @@ export default function App() {
           aria-label="Buka Palet Perintah Cepat (Ctrl+K)"
           title="Palet Perintah Cepat (Ctrl+K)"
           className={`w-full flex items-center ${
-            collapsed ? "justify-center p-2" : "justify-between px-3 py-2"
-          } text-xs text-zinc-400 hover:text-zinc-100 bg-zinc-900/80 hover:bg-zinc-900 border border-white/10 rounded-lg transition-colors whitespace-nowrap`}
+            collapsed ? "justify-center p-2" : "justify-between px-3.5 py-2"
+          } text-xs text-zinc-400 hover:text-zinc-100 liquid-safari-omnibox rounded-full transition-colors whitespace-nowrap`}
         >
           <span className="inline-flex items-center gap-2">
             <Search className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
             {!collapsed && <span>Cari Perintah...</span>}
           </span>
           {!collapsed && (
-            <kbd className="font-mono text-[10px] text-zinc-400 bg-zinc-950 px-1.5 py-0.5 rounded border border-white/10">
-              Ctrl K
+            <kbd className="font-mono text-[10px] text-zinc-400 bg-zinc-900/80 px-2 py-0.5 rounded-full border border-white/10">
+              ⌘K
             </kbd>
           )}
         </button>
@@ -2719,8 +2750,8 @@ export default function App() {
 
       {/* Quick Account Switcher List */}
       {!collapsed ? (
-        <div className="px-4 pt-3 pb-2 border-t border-white/10 flex items-center justify-between">
-          <span className="text-xs font-semibold text-zinc-400">
+        <div className="px-4 pt-3 pb-1.5 border-t border-white/10 flex items-center justify-between">
+          <span className="text-[11px] font-semibold text-zinc-400">
             Kontainer Akun ({accounts.length})
           </span>
           <button
@@ -2731,7 +2762,7 @@ export default function App() {
               setMobileDrawerOpen(false);
             }}
             aria-label="Tambah kontainer akun Muse AI"
-            className="text-xs font-medium text-indigo-400 hover:text-indigo-300 whitespace-nowrap"
+            className="text-xs font-semibold text-indigo-400 hover:underline whitespace-nowrap"
           >
             + Baru
           </button>
@@ -2758,10 +2789,10 @@ export default function App() {
               title={`${acc.name} (${acc.containerId} · ${acc.handle})`}
               className={`w-full flex items-center ${
                 collapsed ? "justify-center p-1.5" : "gap-2.5 px-2.5 py-2"
-              } rounded-lg text-left transition-colors ${
+              } rounded-2xl text-left transition-all ${
                 isSelectedInCurrentView
-                  ? "bg-indigo-500/15 text-zinc-100"
-                  : "hover:bg-zinc-900 text-zinc-300"
+                  ? "liquid-segmented-pill"
+                  : "hover:bg-zinc-800/50 text-zinc-300"
               }`}
             >
               <AccountAvatar
@@ -2783,7 +2814,7 @@ export default function App() {
                   {inCooldown ? (
                     <Clock
                       aria-label="Cooldown kuota"
-                      className="w-3.5 h-3.5 text-amber-300 shrink-0"
+                      className="w-3.5 h-3.5 text-amber-400 shrink-0"
                     />
                   ) : acc.status === "active" ? (
                     <CheckCircle2
@@ -2803,16 +2834,67 @@ export default function App() {
         })}
       </div>
 
-      {/* Footer Actions: Settings & PIN + Quick Scratchpad Drawer Trigger + Reset */}
+      {/* Footer Dock: Theme Toggle + Settings & PIN + Scratchpad + Clear */}
       <div className="p-2.5 border-t border-white/10 space-y-1.5">
+        {collapsed ? (
+          <button
+            type="button"
+            onClick={handleToggleThemeMode}
+            aria-label="Ganti tema Light atau Dark Liquid Glass"
+            title={
+              themeMode === "light"
+                ? "Beralih ke Dark Liquid Glass"
+                : "Beralih ke Light Liquid Glass"
+            }
+            className="w-full inline-flex items-center justify-center p-2 text-xs font-medium liquid-btn-glass rounded-full"
+          >
+            {themeMode === "light" ? (
+              <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            ) : (
+              <Moon className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+            )}
+          </button>
+        ) : (
+          <div
+            role="group"
+            aria-label="Pemilih tema tampilan"
+            className="grid grid-cols-2 gap-1 p-1 rounded-full liquid-segmented-track"
+          >
+            <button
+              type="button"
+              onClick={() => handleSetThemeMode("light")}
+              className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-medium rounded-full transition-all ${
+                themeMode === "light"
+                  ? "liquid-segmented-pill font-semibold"
+                  : "text-zinc-400 hover:text-zinc-100"
+              }`}
+            >
+              <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>Light</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSetThemeMode("dark")}
+              className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-medium rounded-full transition-all ${
+                themeMode === "dark"
+                  ? "liquid-segmented-pill font-semibold"
+                  : "text-zinc-400 hover:text-zinc-100"
+              }`}
+            >
+              <Moon className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+              <span>Dark</span>
+            </button>
+          </div>
+        )}
+
         <button
           type="button"
           onClick={() => openSettingsWithTab("security")}
           aria-label="Pengaturan Aplikasi, PIN Keamanan & Cloud Sync"
           title="Pengaturan Aplikasi, PIN & Cloud Sync"
           className={`w-full inline-flex items-center justify-center gap-2 ${
-            collapsed ? "p-2" : "px-3 py-2"
-          } text-xs font-medium text-zinc-100 bg-zinc-900 hover:bg-zinc-800 border border-white/10 rounded-lg transition-colors whitespace-nowrap`}
+            collapsed ? "p-2" : "px-3.5 py-2"
+          } text-xs font-medium liquid-btn-glass rounded-full whitespace-nowrap`}
         >
           {pinConfigured ? (
             <Lock className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
@@ -2835,8 +2917,8 @@ export default function App() {
           aria-label={`Buka Catatan Cepat (${operatorNotes.length})`}
           title={`Catatan Cepat (${operatorNotes.length})`}
           className={`w-full inline-flex items-center justify-center gap-2 ${
-            collapsed ? "p-2" : "px-3 py-2"
-          } text-xs font-medium text-zinc-200 bg-zinc-900 hover:bg-zinc-800 border border-white/10 rounded-lg transition-colors whitespace-nowrap`}
+            collapsed ? "p-2" : "px-3.5 py-2"
+          } text-xs font-medium liquid-btn-glass rounded-full whitespace-nowrap`}
         >
           <NotebookPen className="w-3.5 h-3.5 shrink-0" />
           {!collapsed && <span>Catatan Cepat ({operatorNotes.length})</span>}
@@ -2848,12 +2930,12 @@ export default function App() {
           aria-label="Kosongkan Ruang Kerja"
           title="Kosongkan Ruang Kerja"
           className={`w-full inline-flex items-center justify-center gap-1.5 ${
-            collapsed ? "p-2" : "px-3 py-1.5"
+            collapsed ? "p-2" : "px-3.5 py-1.5"
           } text-xs ${
             confirmClearPending
               ? "text-rose-200 bg-rose-500/20 border border-rose-400/40"
-              : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900"
-          } rounded-lg transition-colors whitespace-nowrap`}
+              : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/50"
+          } rounded-full transition-colors whitespace-nowrap`}
         >
           <RotateCcw className="w-3.5 h-3.5 shrink-0" />
           {!collapsed && (
@@ -2869,11 +2951,16 @@ export default function App() {
   );
 
   return (
-    <div id="top" className="min-h-screen flex bg-[#090B10] text-zinc-100">
+    <div id="top" className="min-h-screen flex relative text-zinc-100">
+      {/* Optical Refraction Ambient Wallpaper Mesh Behind All Liquid Glass Panels */}
+      <div className="liquid-ambient-stage" aria-hidden="true" />
+
       {/* Edge PIN Security Gate Overlay (Locked OR First-Run PIN Setup) */}
       {(showPinLockOverlay || showFirstPinSetupOverlay) && (
         <EdgePinLockOverlay
           mode={showPinLockOverlay ? "locked" : "first_setup"}
+          themeMode={themeMode}
+          onChangeThemeMode={handleSetThemeMode}
           onSetupSuccess={() => {
             setPinConfigured(true);
             setAuthenticated(true);
@@ -2892,119 +2979,119 @@ export default function App() {
         />
       )}
 
-      {/* Desktop Collapsible Smart Rail (w-64 expanded / w-16 icon rail) */}
+      {/* Desktop Floating macOS Tahoe Liquid Glass Sidebar Dock */}
       <aside
-        className={`hidden lg:block ${
-          sidebarCollapsed ? "w-16" : "w-64"
-        } shrink-0 sticky top-0 h-screen`}
+        className={`hidden lg:block relative z-20 ${
+          sidebarCollapsed ? "w-[4.75rem]" : "w-[17rem]"
+        } shrink-0 sticky top-0 h-screen p-3 pr-0 transition-[width] duration-200`}
       >
         {renderSidebarContent(sidebarCollapsed)}
       </aside>
 
-      {/* Mobile Sidebar Drawer */}
+      {/* Mobile Floating Liquid Glass Drawer */}
       {mobileDrawerOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
+        <div className="fixed inset-0 z-50 lg:hidden flex p-2.5">
           <div
-            className="fixed inset-0 bg-black/70"
+            className="fixed inset-0 liquid-modal-backdrop"
             onClick={() => setMobileDrawerOpen(false)}
             aria-hidden="true"
           />
-          <aside className="relative z-10 w-72 max-w-[85vw] h-full">
+          <aside className="relative z-10 w-72 max-w-[86vw] h-full">
             {renderSidebarContent(false)}
           </aside>
         </div>
       )}
 
-      {/* Main Content Shell */}
-      <div className="flex-1 flex flex-col min-w-0">
-        {/* Strict 3-Zone Top Bar Contract */}
-        <header className="h-14 bg-zinc-950/90 backdrop-blur border-b border-white/10 px-4 sm:px-6 flex items-center justify-between gap-6 sticky top-0 z-30">
-          <div className="flex items-center gap-3 min-w-0">
+      {/* Main Spatial Content Shell */}
+      <div className="relative z-10 flex-1 flex flex-col min-w-0">
+        {/* Floating Apple Liquid Glass Top Navigation Bar */}
+        <header className="sticky top-3 z-30 mx-3 sm:mx-5 mt-3 h-14 liquid-glass-topbar rounded-2xl px-3.5 sm:px-5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setMobileDrawerOpen(true)}
               aria-label="Buka menu navigasi"
-              className="lg:hidden p-1.5 text-zinc-400 hover:text-zinc-100 rounded-lg"
+              className="lg:hidden p-1.5 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 rounded-full"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="text-sm font-medium text-zinc-400 whitespace-nowrap truncate">
-              <span className="text-zinc-500">MuseHub</span>
-              <span className="mx-2 text-zinc-600">/</span>
+            <div className="text-xs sm:text-sm font-medium text-zinc-400 whitespace-nowrap truncate">
+              <span className="hidden sm:inline text-zinc-500">MuseHub</span>
+              <span className="hidden sm:inline mx-2 text-zinc-500/60">/</span>
               <span className="font-semibold text-zinc-100">
                 {sectionLabel}
               </span>
             </div>
           </div>
 
+          {/* Center Apple Segmented Control Pill Switcher */}
           <nav
             aria-label="Pintasan tampilan ruang kerja"
-            className="hidden md:flex items-center gap-6 text-sm font-medium text-zinc-400"
+            className="hidden xl:inline-flex items-center gap-1 p-1 rounded-full liquid-segmented-track"
           >
-            <button
-              type="button"
-              onClick={() => setActiveSection("browser")}
-              className={`hover:text-zinc-100 transition-colors whitespace-nowrap shrink-0 ${
-                activeSection === "browser"
-                  ? "text-zinc-100 underline underline-offset-8 decoration-2 decoration-indigo-500"
-                  : ""
-              }`}
-            >
-              Browser Akun
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveSection("workspace")}
-              className={`hover:text-zinc-100 transition-colors whitespace-nowrap shrink-0 ${
-                activeSection === "workspace"
-                  ? "text-zinc-100 underline underline-offset-8 decoration-2 decoration-indigo-500"
-                  : ""
-              }`}
-            >
-              Ruang Kerja
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveSection("bridge")}
-              className={`hover:text-zinc-100 transition-colors whitespace-nowrap shrink-0 ${
-                activeSection === "bridge"
-                  ? "text-zinc-100 underline underline-offset-8 decoration-2 decoration-indigo-500"
-                  : ""
-              }`}
-            >
-              Muse Chat
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveSection("cortex")}
-              className={`hover:text-zinc-100 transition-colors whitespace-nowrap shrink-0 ${
-                activeSection === "cortex"
-                  ? "text-zinc-100 underline underline-offset-8 decoration-2 decoration-indigo-500"
-                  : ""
-              }`}
-            >
-              Memori Proyek
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveSection("accounts")}
-              className={`hover:text-zinc-100 transition-colors whitespace-nowrap shrink-0 ${
-                activeSection === "accounts"
-                  ? "text-zinc-100 underline underline-offset-8 decoration-2 decoration-indigo-500"
-                  : ""
-              }`}
-            >
-              Manajer Akun
-            </button>
+            {topSegmentedItems.map((item) => {
+              const active = activeSection === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setActiveSection(item.key)}
+                  className={`px-3.5 py-1.5 text-xs font-medium rounded-full transition-all whitespace-nowrap shrink-0 ${
+                    active
+                      ? "liquid-segmented-pill font-semibold"
+                      : "text-zinc-400 hover:text-zinc-100"
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
           </nav>
 
+          {/* Right Controls: Dual-Theme Liquid Glass Pill + Settings & PIN + Add Account */}
           <div className="flex items-center gap-2 shrink-0">
+            {/* 1-Click Light / Dark Apple Liquid Glass Pill Switcher */}
+            <div
+              role="group"
+              aria-label="Sakelar tema Light dan Dark Liquid Glass"
+              className="inline-flex items-center p-0.5 rounded-full liquid-segmented-track"
+            >
+              <button
+                type="button"
+                onClick={() => handleSetThemeMode("light")}
+                aria-label="Tema Light Liquid Glass"
+                title="Tema Light Liquid Glass"
+                className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-full transition-all ${
+                  themeMode === "light"
+                    ? "liquid-segmented-pill font-semibold"
+                    : "text-zinc-400 hover:text-zinc-100"
+                }`}
+              >
+                <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span className="hidden md:inline">Light</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSetThemeMode("dark")}
+                aria-label="Tema Dark Liquid Glass"
+                title="Tema Dark Liquid Glass"
+                className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-full transition-all ${
+                  themeMode === "dark"
+                    ? "liquid-segmented-pill font-semibold"
+                    : "text-zinc-400 hover:text-zinc-100"
+                }`}
+              >
+                <Moon className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                <span className="hidden md:inline">Dark</span>
+              </button>
+            </div>
+
             <button
               type="button"
               onClick={() => openSettingsWithTab("security")}
               aria-label="Buka pengaturan aplikasi, PIN keamanan & Cloud Sync"
-              title="Pengaturan Aplikasi, PIN & Cloud Sync"
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-zinc-200 bg-zinc-900 hover:bg-zinc-800 border border-white/10 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              title="Pengaturan Aplikasi, Tema, PIN & Cloud Sync"
+              className="liquid-btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-full whitespace-nowrap shrink-0"
             >
               {pinConfigured ? (
                 <Lock className="w-3.5 h-3.5 text-emerald-400" />
@@ -3020,10 +3107,11 @@ export default function App() {
                 setEditingAccount(null);
                 setAccountModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="liquid-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-full whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
-              Tambah Akun
+              <span className="hidden sm:inline">Tambah Akun</span>
+              <span className="sm:hidden">Akun</span>
             </button>
           </div>
         </header>
@@ -3272,7 +3360,7 @@ export default function App() {
         </main>
       </div>
 
-      {/* Global Slide-Over Scratchpad Drawer (Accessible from Any View) */}
+      {/* Global Slide-Over Scratchpad Sheet */}
       <QuickScratchpadDrawer
         open={scratchpadOpen}
         notes={operatorNotes}
@@ -3290,13 +3378,15 @@ export default function App() {
         }}
       />
 
-      {/* Global Ctrl+K Command Palette Modal */}
+      {/* Global Ctrl+K Apple Spotlight Command Palette */}
       <CommandPaletteModal
         open={commandPaletteOpen}
         accounts={accounts}
         activeAccount={activeAccount}
         sharedCortex={sharedCortex}
         promptTemplates={promptTemplates}
+        themeMode={themeMode}
+        onChangeThemeMode={handleSetThemeMode}
         onClose={() => setCommandPaletteOpen(false)}
         onNavigateSection={(sec) => setActiveSection(sec)}
         onJumpToBrowserTab={handleJumpToBrowserAccount}
@@ -3315,10 +3405,11 @@ export default function App() {
         onInjectPromptToActiveTab={handleInjectPromptToActiveTab}
       />
 
-      {/* v5.2 Application Settings, Edge PIN Gate, Cloud KV Sync & Prompt Vault Modal */}
+      {/* Application Settings, Theme Selector, Edge PIN Gate, Cloud KV Sync & Prompt Vault Modal */}
       <SecurityAndSyncModal
         open={settingsModalOpen}
         initialTab={settingsInitialTab}
+        themeMode={themeMode}
         pinConfigured={pinConfigured}
         cloudSyncEnabled={cloudSyncEnabled}
         syncNotesToCloud={syncNotesToCloud}
@@ -3329,6 +3420,7 @@ export default function App() {
         sharedCortex={sharedCortex}
         pwaInstallPrompt={pwaInstallPrompt}
         onClose={() => setSettingsModalOpen(false)}
+        onChangeThemeMode={handleSetThemeMode}
         onPinStateChanged={(nextCfg, nextAuth) => {
           setPinConfigured(nextCfg);
           setAuthenticated(nextAuth);
@@ -3382,20 +3474,20 @@ function SidebarNavButton({
       title={`${label} (${counter})`}
       className={`w-full flex items-center ${
         collapsed ? "justify-center p-2.5" : "justify-between px-3 py-2"
-      } text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
+      } text-xs font-medium rounded-2xl transition-all whitespace-nowrap ${
         active
-          ? "bg-indigo-600 text-white"
-          : "text-zinc-300 hover:text-zinc-100 hover:bg-zinc-900"
+          ? "liquid-segmented-pill font-semibold text-zinc-100"
+          : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/50"
       }`}
     >
       <span className="inline-flex items-center gap-2.5">
-        {icon}
+        <span className={active ? "text-indigo-400" : ""}>{icon}</span>
         {!collapsed && <span>{label}</span>}
       </span>
       {!collapsed && (
         <span
-          className={`text-xs font-mono tabular-nums ${
-            active ? "text-indigo-200" : "text-zinc-500"
+          className={`text-[11px] font-mono tabular-nums ${
+            active ? "text-indigo-400 font-semibold" : "text-zinc-500"
           }`}
         >
           {counter}

@@ -9,11 +9,13 @@ import {
   Globe,
   LayoutGrid,
   Lock,
+  Moon,
   NotebookPen,
   Plus,
   Search,
   Settings,
   Sparkles,
+  Sun,
   Users,
   X,
   Zap,
@@ -29,6 +31,7 @@ import {
   PROMPT_CATEGORY_LABELS,
   renderPromptTemplate,
 } from "../utils/v52FeaturesLogic";
+import type { MuseThemeMode } from "../utils/themeLogic";
 
 export type CommandTargetSection =
   | "browser"
@@ -44,6 +47,8 @@ interface CommandPaletteModalProps {
   activeAccount: MuseAccount | null;
   sharedCortex: SharedCortexState;
   promptTemplates: PromptTemplate[];
+  themeMode: MuseThemeMode;
+  onChangeThemeMode: (mode: MuseThemeMode) => void;
   onClose: () => void;
   onNavigateSection: (section: CommandTargetSection) => void;
   onJumpToBrowserTab: (accountId: string) => void;
@@ -74,7 +79,9 @@ interface CommandActionItem {
     | "settings"
     | "failover"
     | "prompt"
-    | "lock";
+    | "lock"
+    | "sun"
+    | "moon";
   run: () => void | Promise<void>;
 }
 
@@ -84,6 +91,8 @@ export function CommandPaletteModal({
   activeAccount,
   sharedCortex,
   promptTemplates,
+  themeMode,
+  onChangeThemeMode,
   onClose,
   onNavigateSection,
   onJumpToBrowserTab,
@@ -109,10 +118,37 @@ export function CommandPaletteModal({
   }, [open]);
 
   const allItems = useMemo<CommandActionItem[]>(() => {
+    const themeItems: CommandActionItem[] = [
+      {
+        id: "theme-switch-light",
+        group: "Tema Apple Liquid Glass",
+        label: `Tema: Light Liquid Glass${themeMode === "light" ? " (Aktif)" : ""}`,
+        sublabel: "Kaca kuarsa terang bergaya Apple Daylight dengan kontras tajam",
+        keywords: "tema theme light terang siang apple liquid glass",
+        icon: "sun",
+        run: () => {
+          onChangeThemeMode("light");
+          onClose();
+        },
+      },
+      {
+        id: "theme-switch-dark",
+        group: "Tema Apple Liquid Glass",
+        label: `Tema: Dark Liquid Glass${themeMode === "dark" ? " (Aktif)" : ""}`,
+        sublabel: "Kaca obsidian spasial bergaya Apple Midnight dengan kilau tepi",
+        keywords: "tema theme dark gelap malam apple liquid glass",
+        icon: "moon",
+        run: () => {
+          onChangeThemeMode("dark");
+          onClose();
+        },
+      },
+    ];
+
     const quickItems: CommandActionItem[] = [
       {
         id: "act-failover",
-        group: "Otomasi Produksi v5.2",
+        group: "Otomasi Produksi",
         label: "Limit Kuota → Oper Estafet ke Akun Berikutnya (Hot-Swap Failover)",
         sublabel:
           "Tandai tab aktif Cooldown 3 Jam, bangunkan kontainer segar berikutnya, & suntikkan paket konteks",
@@ -125,10 +161,10 @@ export function CommandPaletteModal({
       },
       {
         id: "act-settings-pin",
-        group: "Otomasi Produksi v5.2",
-        label: "Pengaturan PIN Keamanan Edge & Cloud Sync KV",
-        sublabel: "Atur/ubah PIN akses, sinkronisasi MUSEHUB_KV lintas perangkat, & instalasi PWA",
-        keywords: "pengaturan settings pin keamanan password cloud sync kv pwa",
+        group: "Otomasi Produksi",
+        label: "Pengaturan Tema, PIN Keamanan Edge & Cloud Sync KV",
+        sublabel: "Atur tema Light/Dark, PIN akses, sinkronisasi MUSEHUB_KV lintas perangkat, & PWA",
+        keywords: "pengaturan settings pin keamanan password cloud sync kv pwa tema",
         icon: "settings",
         run: () => {
           onClose();
@@ -137,7 +173,7 @@ export function CommandPaletteModal({
       },
       {
         id: "act-settings-prompts",
-        group: "Otomasi Produksi v5.2",
+        group: "Otomasi Produksi",
         label: "Kelola Pustaka Prompt Vault",
         sublabel: `Tambah atau ubah ${promptTemplates.length} template prompt lintas kontainer`,
         keywords: "prompt vault template pustaka",
@@ -154,7 +190,9 @@ export function CommandPaletteModal({
       group: "Prompt Vault (1-Klik Suntikkan ke Tab Aktif)",
       label: `${tpl.title}`,
       sublabel: `${PROMPT_CATEGORY_LABELS[tpl.category]}${
-        activeAccount ? ` → Suntikkan ke ${activeAccount.containerId}` : " → Salin ke Papan Klip"
+        activeAccount
+          ? ` → Suntikkan ke ${activeAccount.containerId}`
+          : " → Salin ke Papan Klip"
       }`,
       keywords: `prompt vault ${tpl.title} ${tpl.category} ${tpl.description} suntik inject`,
       icon: "prompt",
@@ -318,6 +356,7 @@ export function CommandPaletteModal({
     }));
 
     return [
+      ...themeItems,
       ...quickItems,
       ...promptVaultItems,
       ...navItems,
@@ -330,6 +369,8 @@ export function CommandPaletteModal({
     activeAccount,
     sharedCortex,
     promptTemplates,
+    themeMode,
+    onChangeThemeMode,
     onClose,
     onNavigateSection,
     onJumpToBrowserTab,
@@ -391,6 +432,8 @@ export function CommandPaletteModal({
 
   const renderIcon = (kind: CommandActionItem["icon"]) => {
     const cls = "w-4 h-4 text-zinc-400 shrink-0";
+    if (kind === "sun") return <Sun className="w-4 h-4 text-amber-400 shrink-0" />;
+    if (kind === "moon") return <Moon className="w-4 h-4 text-indigo-400 shrink-0" />;
     if (kind === "failover") return <Zap className="w-4 h-4 text-amber-400 shrink-0" />;
     if (kind === "prompt") return <Sparkles className="w-4 h-4 text-indigo-400 shrink-0" />;
     if (kind === "settings") return <Settings className={cls} />;
@@ -414,29 +457,29 @@ export function CommandPaletteModal({
       aria-modal="true"
       aria-label="Palet Perintah Cepat MuseHub"
       onKeyDown={handleKeyDown}
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/75 backdrop-blur-sm p-4 pt-16 sm:pt-24"
+      className="fixed inset-0 z-50 flex items-start justify-center liquid-modal-backdrop p-4 pt-16 sm:pt-24"
     >
       <div
         className="fixed inset-0"
         onClick={onClose}
         aria-hidden="true"
       />
-      <div className="relative z-10 w-full max-w-xl bg-zinc-900 border border-white/15 rounded-xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-white/10 flex items-center gap-3">
+      <div className="relative z-10 w-full max-w-xl liquid-glass-modal rounded-3xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-white/10 flex items-center gap-3">
           <Search className="w-4 h-4 text-zinc-400 shrink-0" />
           <input
             ref={inputRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Ketik perintah, template Prompt Vault, akun CTR-XX, atau failover..."
+            placeholder="Ketik perintah, tema Light/Dark, Prompt Vault, akun CTR-XX..."
             className="flex-1 bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
           />
           <button
             type="button"
             onClick={onClose}
             aria-label="Tutup palet perintah"
-            className="p-1 text-zinc-400 hover:text-zinc-100 rounded"
+            className="p-1.5 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70 rounded-full transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
@@ -445,14 +488,14 @@ export function CommandPaletteModal({
         {copiedFeedback && (
           <div
             role="status"
-            className="px-4 py-2.5 bg-emerald-500/15 border-b border-emerald-400/30 text-xs text-emerald-200 flex items-center gap-2"
+            className="px-5 py-2.5 bg-emerald-500/15 border-b border-emerald-400/30 text-xs text-emerald-200 flex items-center gap-2"
           >
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
             <span>{copiedFeedback}</span>
           </div>
         )}
 
-        <div className="max-h-96 overflow-y-auto p-2 space-y-1">
+        <div className="max-h-96 overflow-y-auto p-2.5 space-y-1">
           {filteredItems.length === 0 ? (
             <div className="py-10 text-center text-xs text-zinc-500">
               Tidak ada perintah atau template prompt yang cocok.
@@ -474,10 +517,10 @@ export function CommandPaletteModal({
                     type="button"
                     onMouseEnter={() => setActiveIndex(idx)}
                     onClick={() => void item.run()}
-                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-left transition-colors ${
+                    className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-left transition-all ${
                       isFocused
-                        ? "bg-indigo-600/20 border border-indigo-500/30 text-zinc-100"
-                        : "hover:bg-zinc-800/70 text-zinc-300 border border-transparent"
+                        ? "bg-indigo-500/15 border border-indigo-400/35 text-zinc-100"
+                        : "hover:bg-zinc-800/60 text-zinc-300 border border-transparent"
                     }`}
                   >
                     {renderIcon(item.icon)}

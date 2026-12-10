@@ -228,7 +228,6 @@ export function MuseBrowserView({
     return false;
   };
 
-  // Execute queued prompt injection (e.g. from Ctrl+K Prompt Vault or Hot-Swap Failover)
   useEffect(() => {
     if (!pendingInjectPayload) return;
     const { containerId, text } = pendingInjectPayload;
@@ -245,7 +244,6 @@ export function MuseBrowserView({
     return () => clearTimeout(timer);
   }, [pendingInjectPayload, onClearPendingInject]);
 
-  // Listen to same-origin postMessage from container gateway iframes (URL sync + 1-click Inject/Pull results)
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
@@ -303,20 +301,25 @@ export function MuseBrowserView({
 
   if (accounts.length === 0) {
     return (
-      <section className="bg-zinc-900/75 border border-white/10 rounded-xl p-10 text-center max-w-xl mx-auto my-8">
+      <section className="liquid-glass-panel rounded-3xl p-12 text-center max-w-xl mx-auto my-8 space-y-3">
+        <div className="mx-auto w-12 h-12 rounded-2xl bg-indigo-500/15 border border-indigo-400/30 flex items-center justify-center text-indigo-400">
+          <Sparkles className="w-5 h-5" />
+        </div>
         <h2 className="text-lg font-semibold text-zinc-100">
           Belum Ada Tab Akun Muse AI
         </h2>
-        <p className="mt-2 text-sm text-zinc-400">
-          Tambahkan akun Muse AI untuk membuka tab web terisolasi langsung ke halaman https://muse.ai/.
+        <p className="text-sm text-zinc-400 leading-relaxed">
+          Tambahkan kontainer akun Muse AI pertama Anda untuk membuka tab web terisolasi langsung ke halaman https://muse.ai/.
         </p>
-        <button
-          type="button"
-          onClick={onOpenAddAccountModal}
-          className="mt-5 px-4 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
-        >
-          Tambah Akun Pertama
-        </button>
+        <div className="pt-2">
+          <button
+            type="button"
+            onClick={onOpenAddAccountModal}
+            className="liquid-btn-primary px-5 py-2.5 text-xs font-semibold rounded-full whitespace-nowrap shrink-0"
+          >
+            Tambah Akun Pertama
+          </button>
+        </div>
       </section>
     );
   }
@@ -572,14 +575,14 @@ export function MuseBrowserView({
   return (
     <section
       aria-label="Multi-Tab Web Browser Muse AI"
-      className="bg-zinc-900/80 border border-white/10 rounded-xl overflow-hidden flex flex-col min-h-[740px]"
+      className="liquid-glass-panel rounded-3xl overflow-hidden flex flex-col min-h-[740px]"
     >
-      {/* 1. Multi-Account Web Tab Strip with Dynamic Container Accent Underline & Cooldown Indicators */}
-      <div className="bg-zinc-950/90 border-b border-white/10 px-2 pt-2 flex items-center justify-between gap-2">
+      {/* 1. Safari macOS Tahoe Floating Pill Tab Strip */}
+      <div className="px-3 py-2.5 border-b border-white/10 flex items-center justify-between gap-2.5">
         <div
           role="tablist"
           aria-label="Tab akun web muse.ai"
-          className="flex items-center gap-1 overflow-x-auto min-w-0 flex-1"
+          className="flex items-center gap-1.5 overflow-x-auto min-w-0 flex-1 p-1 rounded-2xl liquid-segmented-track"
         >
           {browserTabs.map((tab) => {
             const acc = accounts.find((a) => a.id === tab.accountId);
@@ -600,12 +603,12 @@ export function MuseBrowserView({
             return (
               <div
                 key={tab.tabId}
-                className={`group flex items-center gap-2 pl-3 pr-2 py-2 rounded-t-lg border-t border-x text-xs transition-colors shrink-0 max-w-[268px] ${
+                className={`group flex items-center gap-2 pl-2.5 pr-2 py-1.5 rounded-xl text-xs transition-all shrink-0 max-w-[264px] ${
                   isSelected
-                    ? `bg-zinc-900 border-white/15 text-zinc-100 font-semibold ${accent.activeTabBorder}`
+                    ? "liquid-segmented-pill font-semibold"
                     : sleeping || inCooldown
-                      ? "bg-zinc-950/60 border-transparent text-zinc-500 hover:bg-zinc-900/70 hover:text-zinc-300"
-                      : "bg-zinc-900/40 border-transparent text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-200"
+                      ? "text-zinc-500 hover:bg-zinc-900/50 hover:text-zinc-300"
+                      : "text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-200"
                 }`}
               >
                 <button
@@ -623,6 +626,9 @@ export function MuseBrowserView({
                   />
                   <div className="min-w-0">
                     <div className="truncate flex items-center gap-1.5">
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${accent.swatchBg}`}
+                      />
                       <span className="truncate">{acc.name}</span>
                       {inCooldown ? (
                         <Clock
@@ -652,7 +658,7 @@ export function MuseBrowserView({
                     type="button"
                     onClick={() => onCloseAccountTab(acc.id)}
                     aria-label={`Tutup tab browser ${acc.name}`}
-                    className="p-1 text-zinc-500 hover:text-zinc-200 rounded"
+                    className="p-1 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 rounded-full transition-colors"
                   >
                     <X className="w-3 h-3" />
                   </button>
@@ -662,7 +668,7 @@ export function MuseBrowserView({
           })}
 
           {unopenedAccounts.length > 0 ? (
-            <div className="px-1 pb-1 shrink-0">
+            <div className="px-1 shrink-0">
               <label htmlFor="open-account-tab-select" className="sr-only">
                 Buka tab akun Muse lain
               </label>
@@ -675,10 +681,10 @@ export function MuseBrowserView({
                     onOpenAccountTab(e.target.value);
                   }
                 }}
-                className="text-xs bg-zinc-900 border border-white/15 rounded-md px-2.5 py-1.5 text-zinc-200 hover:border-white/25 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="text-xs bg-zinc-900/80 border border-white/15 rounded-xl px-2.5 py-1.5 text-zinc-200 focus:outline-none"
               >
                 <option value="">
-                  + Buka Tab Akun ({unopenedAccounts.length})
+                  + Buka Tab ({unopenedAccounts.length})
                 </option>
                 {unopenedAccounts.map((acc) => (
                   <option key={acc.id} value={acc.id}>
@@ -692,16 +698,16 @@ export function MuseBrowserView({
               type="button"
               onClick={onOpenAddAccountModal}
               aria-label="Tambah akun Muse baru untuk tab browser"
-              className="mb-1 ml-1 inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 rounded-md transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60 rounded-xl transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
-              Tab Akun Baru
+              Tab Baru
             </button>
           )}
         </div>
 
         {/* LRU Simultaneous Active Iframe Cap Control (2..8) */}
-        <div className="hidden md:flex items-center gap-2 pb-1.5 pr-1 shrink-0 text-xs text-zinc-400">
+        <div className="hidden md:flex items-center gap-2 pr-1 shrink-0 text-xs text-zinc-400">
           <span className="font-mono tabular-nums whitespace-nowrap">
             {mountedTabCount}/{maxActiveIframes} aktif
             {hibernatedTabCount > 0 ? ` · ${hibernatedTabCount} tidur` : ""}
@@ -714,29 +720,29 @@ export function MuseBrowserView({
             aria-label="Batas iframe aktif simultan (LRU)"
             value={maxActiveIframes}
             onChange={(e) => onChangeMaxActiveIframes(Number(e.target.value))}
-            className="text-xs font-mono tabular-nums bg-zinc-900 border border-white/15 rounded-md px-2 py-1 text-zinc-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="text-xs font-mono tabular-nums bg-zinc-900/80 border border-white/15 rounded-full px-2.5 py-1 text-zinc-200 focus:outline-none"
           >
             {iframeCapOptions.map((n) => (
               <option key={n} value={n}>
-                Maks {n} Tab RAM
+                Maks {n} RAM
               </option>
             ))}
           </select>
         </div>
       </div>
 
-      {/* 2. Web Address Bar, Hot-Swap Quota Failover & Companion Cortex Dock Controls */}
+      {/* 2. Safari Capsule Omnibox, Hot-Swap Quota Failover & Companion Cortex Dock Controls */}
       {activeTab && activeAccount && (
-        <div className="px-3 py-2 bg-zinc-900 border-b border-white/10 space-y-2">
+        <div className="px-3.5 py-2.5 border-b border-white/10 space-y-2.5">
           <div className="flex flex-wrap items-center gap-2">
-            {/* Back / Forward / Reload / Home */}
-            <div className="inline-flex items-center gap-0.5 shrink-0">
+            {/* Back / Forward / Reload / Home Glass Capsule Group */}
+            <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full liquid-segmented-track shrink-0">
               <button
                 type="button"
                 disabled={activeTab.historyIndex <= 0}
                 onClick={() => onBackTab(activeAccount.id)}
                 aria-label="Halaman sebelumnya"
-                className="p-2 text-zinc-300 hover:bg-zinc-800 rounded-lg disabled:opacity-35 transition-colors"
+                className="p-1.5 text-zinc-300 hover:bg-zinc-800/80 rounded-full disabled:opacity-35 transition-colors"
               >
                 <ArrowLeft className="w-4 h-4" />
               </button>
@@ -747,7 +753,7 @@ export function MuseBrowserView({
                 }
                 onClick={() => onForwardTab(activeAccount.id)}
                 aria-label="Halaman berikutnya"
-                className="p-2 text-zinc-300 hover:bg-zinc-800 rounded-lg disabled:opacity-35 transition-colors"
+                className="p-1.5 text-zinc-300 hover:bg-zinc-800/80 rounded-full disabled:opacity-35 transition-colors"
               >
                 <ArrowRight className="w-4 h-4" />
               </button>
@@ -755,9 +761,9 @@ export function MuseBrowserView({
                 type="button"
                 onClick={() => onReloadTab(activeAccount.id)}
                 aria-label="Muat ulang halaman tab"
-                className="p-2 text-zinc-300 hover:bg-zinc-800 rounded-lg transition-colors"
+                className="p-1.5 text-zinc-300 hover:bg-zinc-800/80 rounded-full transition-colors"
               >
-                <RefreshCw className="w-4 h-4" />
+                <RefreshCw className="w-3.5 h-3.5" />
               </button>
               <button
                 type="button"
@@ -765,30 +771,30 @@ export function MuseBrowserView({
                   onNavigateTab(activeAccount.id, "https://muse.ai/")
                 }
                 aria-label="Ke beranda https://muse.ai/"
-                className="p-2 text-zinc-300 hover:bg-zinc-800 rounded-lg transition-colors"
+                className="p-1.5 text-zinc-300 hover:bg-zinc-800/80 rounded-full transition-colors"
               >
-                <Home className="w-4 h-4" />
+                <Home className="w-3.5 h-3.5" />
               </button>
             </div>
 
-            {/* Address Omnibox */}
+            {/* Safari Liquid Glass Capsule Address Omnibox */}
             <form
               onSubmit={handleAddressSubmit}
               className="flex-1 min-w-[200px] flex items-center gap-2"
             >
-              <div className="flex-1 flex items-center gap-2 px-3 py-1.5 bg-zinc-950 border border-white/10 focus-within:border-indigo-400 focus-within:ring-2 focus-within:ring-indigo-500/20 rounded-lg">
+              <div className="flex-1 flex items-center gap-2 pl-3.5 pr-1.5 py-1 liquid-safari-omnibox rounded-full">
                 <Lock
                   aria-hidden="true"
                   className="w-3.5 h-3.5 text-emerald-400 shrink-0"
                 />
-                <span className="text-[11px] font-mono tabular-nums text-indigo-300 hidden sm:inline shrink-0">
+                <span className="text-[11px] font-mono font-medium tabular-nums text-indigo-400 hidden sm:inline shrink-0">
                   {activeAccount.containerId}
                 </span>
                 <span
                   aria-hidden="true"
-                  className="text-zinc-600 hidden sm:inline"
+                  className="text-zinc-500/60 hidden sm:inline"
                 >
-                  |
+                  ·
                 </span>
                 <label htmlFor="browser-url-input" className="sr-only">
                   Alamat URL Tab Web
@@ -801,22 +807,22 @@ export function MuseBrowserView({
                   placeholder="https://muse.ai/"
                   className="flex-1 min-w-0 bg-transparent text-xs sm:text-sm font-mono text-zinc-100 focus:outline-none"
                 />
+                <button
+                  type="submit"
+                  className="liquid-btn-glass px-3 py-1 text-xs font-medium rounded-full whitespace-nowrap shrink-0"
+                >
+                  Buka
+                </button>
               </div>
-              <button
-                type="submit"
-                className="px-3 py-1.5 text-xs font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-white/10 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                Buka
-              </button>
             </form>
 
-            {/* Per-Tab Failover + Pull + Hibernate + Cookie Reset + Companion Dock */}
+            {/* Per-Tab Apple Glass Action Pills */}
             <div className="flex flex-wrap items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setFailoverBarOpen((prev) => !prev)}
                 title="Oper estafet pekerjaan ke akun segar berikutnya saat tab ini terkena limit kuota"
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-full transition-all whitespace-nowrap shrink-0 ${
                   failoverBarOpen
                     ? "bg-amber-500 text-zinc-950 font-semibold"
                     : "text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30"
@@ -830,7 +836,7 @@ export function MuseBrowserView({
                 type="button"
                 onClick={handlePullOutputFromTab}
                 title="Tarik teks jawaban terakhir atau teks yang disorot dari dalam tab muse.ai ke Shared Cortex"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-cyan-200 bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-400/25 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-cyan-200 bg-cyan-500/12 hover:bg-cyan-500/20 border border-cyan-400/30 rounded-full transition-colors whitespace-nowrap shrink-0"
               >
                 <ArrowDownToLine className="w-3.5 h-3.5" />
                 Tarik Chat
@@ -840,7 +846,7 @@ export function MuseBrowserView({
                 <button
                   type="button"
                   onClick={() => onWakeTab(activeAccount.id)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 rounded-full transition-colors whitespace-nowrap shrink-0"
                 >
                   <Play className="w-3.5 h-3.5" />
                   Bangunkan
@@ -849,7 +855,7 @@ export function MuseBrowserView({
                 <button
                   type="button"
                   onClick={() => onHibernateTab(activeAccount.id)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:text-amber-200 hover:bg-zinc-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  className="liquid-btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-full whitespace-nowrap shrink-0"
                 >
                   <Moon className="w-3.5 h-3.5" />
                   Tidurkan
@@ -860,7 +866,7 @@ export function MuseBrowserView({
                 type="button"
                 disabled={resettingCookies}
                 onClick={handleResetTabCookies}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:text-white hover:bg-zinc-800 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                className="liquid-btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-full whitespace-nowrap shrink-0 disabled:opacity-50"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 Reset Cookie
@@ -877,10 +883,10 @@ export function MuseBrowserView({
                     setCompanionDockOpen(true);
                   }
                 }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-full transition-all whitespace-nowrap shrink-0 ${
                   companionDockOpen && dockTab === "cortex"
-                    ? "bg-indigo-600 text-white"
-                    : "text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-white/10"
+                    ? "liquid-btn-primary font-semibold"
+                    : "liquid-btn-glass"
                 }`}
               >
                 <Cpu className="w-3.5 h-3.5" />
@@ -898,10 +904,10 @@ export function MuseBrowserView({
                     setCompanionDockOpen(true);
                   }
                 }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-full transition-all whitespace-nowrap shrink-0 ${
                   companionDockOpen && dockTab === "bridge"
-                    ? "bg-indigo-600 text-white"
-                    : "text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-white/10"
+                    ? "liquid-btn-primary font-semibold"
+                    : "liquid-btn-glass"
                 }`}
               >
                 <ArrowRightLeft className="w-3.5 h-3.5" />
@@ -914,7 +920,7 @@ export function MuseBrowserView({
           {failoverBarOpen && (
             <form
               onSubmit={handleExecuteQuotaFailover}
-              className="p-3 bg-zinc-950/90 border border-amber-400/35 rounded-xl flex flex-col lg:flex-row lg:items-center gap-2.5"
+              className="p-3 bg-zinc-950/80 border border-amber-400/35 rounded-2xl flex flex-col lg:flex-row lg:items-center gap-2.5"
             >
               <div className="flex items-center gap-2 shrink-0">
                 <Zap className="w-4 h-4 text-amber-400 shrink-0" />
@@ -925,7 +931,7 @@ export function MuseBrowserView({
                   aria-label="Durasi masa tunggu reset kuota"
                   value={failoverMinutes}
                   onChange={(e) => setFailoverMinutes(Number(e.target.value))}
-                  className="px-2.5 py-1.5 text-xs bg-zinc-900 border border-white/15 rounded-lg text-zinc-100"
+                  className="px-2.5 py-1.5 text-xs bg-zinc-900 border border-white/15 rounded-xl text-zinc-100"
                 >
                   {COOLDOWN_PRESET_MINUTES.map((opt) => (
                     <option key={opt.minutes} value={opt.minutes}>
@@ -940,13 +946,13 @@ export function MuseBrowserView({
                 value={failoverCheckpoint}
                 onChange={(e) => setFailoverCheckpoint(e.target.value)}
                 placeholder="Catatan checkpoint terakhir untuk dioper ke akun berikutnya (opsional)..."
-                className="flex-1 min-w-0 px-3 py-1.5 text-xs bg-zinc-900 border border-white/15 rounded-lg text-zinc-100 placeholder:text-zinc-500"
+                className="flex-1 min-w-0 px-3.5 py-1.5 text-xs bg-zinc-900 border border-white/15 rounded-xl text-zinc-100 placeholder:text-zinc-500"
               />
 
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="submit"
-                  className="px-3.5 py-1.5 text-xs font-semibold text-zinc-950 bg-amber-400 hover:bg-amber-300 rounded-lg transition-colors whitespace-nowrap"
+                  className="px-4 py-1.5 text-xs font-semibold text-zinc-950 bg-amber-400 hover:bg-amber-300 rounded-full transition-colors whitespace-nowrap"
                 >
                   Oper ke Akun Segar Berikutnya
                 </button>
@@ -963,7 +969,7 @@ export function MuseBrowserView({
 
           {/* Active Tab Cooldown Banner */}
           {activeCooldownRemaining && (
-            <div className="px-3 py-2 bg-amber-500/15 border border-amber-400/30 rounded-lg text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2">
+            <div className="px-3.5 py-2 bg-amber-500/15 border border-amber-400/30 rounded-2xl text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2">
               <span className="flex items-center gap-2">
                 <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                 Kontainer {activeAccount.containerId} sedang ditandai Cooldown
@@ -976,7 +982,7 @@ export function MuseBrowserView({
               <button
                 type="button"
                 onClick={() => onClearAccountCooldown(activeAccount.id)}
-                className="px-2.5 py-1 text-xs font-semibold text-amber-100 bg-amber-500/25 hover:bg-amber-500/35 rounded-md whitespace-nowrap"
+                className="px-3 py-1 text-xs font-semibold text-amber-100 bg-amber-500/25 hover:bg-amber-500/35 rounded-full whitespace-nowrap"
               >
                 Akhiri Cooldown Sekarang
               </button>
@@ -986,7 +992,7 @@ export function MuseBrowserView({
           {urlError && (
             <div
               role="alert"
-              className="px-3 py-2 bg-rose-500/15 border border-rose-500/30 rounded-lg text-xs text-rose-200"
+              className="px-3.5 py-2 bg-rose-500/15 border border-rose-500/30 rounded-2xl text-xs text-rose-200"
             >
               {urlError}
             </div>
@@ -995,7 +1001,7 @@ export function MuseBrowserView({
           {cookieResetNotice && (
             <div
               role="status"
-              className="px-3 py-2 bg-emerald-500/15 border border-emerald-500/30 rounded-lg text-xs text-emerald-200 flex items-center gap-2"
+              className="px-3.5 py-2 bg-emerald-500/15 border border-emerald-500/30 rounded-2xl text-xs text-emerald-200 flex items-center gap-2"
             >
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               <span>{cookieResetNotice}</span>
@@ -1005,10 +1011,10 @@ export function MuseBrowserView({
       )}
 
       {/* 3. Direct Multi-Tab Web Viewport + Collapsible Companion Cortex / Bridge Dock */}
-      <div className="flex-1 flex flex-col lg:flex-row min-h-[650px] bg-zinc-950">
+      <div className="flex-1 flex flex-col lg:flex-row min-h-[650px] bg-zinc-950/60">
         <div
           className={`flex-1 flex flex-col min-w-0 min-h-[650px] relative ${
-            activeTabIsHibernated ? "bg-zinc-950" : "bg-white"
+            activeTabIsHibernated ? "bg-zinc-950/50" : "bg-white"
           }`}
         >
           {browserTabs.map((tab) => {
@@ -1040,9 +1046,9 @@ export function MuseBrowserView({
           })}
 
           {activeTab && activeAccount && activeTabIsHibernated && (
-            <div className="flex-1 flex items-center justify-center p-8 bg-zinc-950">
-              <div className="max-w-md w-full bg-zinc-900/90 border border-white/10 rounded-xl p-6 text-center space-y-4">
-                <div className="mx-auto w-10 h-10 rounded-lg bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-amber-300">
+            <div className="flex-1 flex items-center justify-center p-8">
+              <div className="max-w-md w-full liquid-glass-panel rounded-3xl p-7 text-center space-y-4">
+                <div className="mx-auto w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-amber-400">
                   <Moon className="w-5 h-5" />
                 </div>
                 <div className="space-y-1.5">
@@ -1059,13 +1065,13 @@ export function MuseBrowserView({
                     dan sesi cookie kontainer di Cloudflare KV tetap utuh.
                   </p>
                 </div>
-                <div className="px-3 py-2 bg-zinc-950 border border-white/10 rounded-lg text-xs font-mono text-zinc-300 truncate">
+                <div className="px-3.5 py-2 bg-zinc-950/75 border border-white/10 rounded-full text-xs font-mono text-zinc-300 truncate">
                   {activeTab.currentUrl}
                 </div>
                 <button
                   type="button"
                   onClick={() => onWakeTab(activeAccount.id)}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors whitespace-nowrap"
+                  className="liquid-btn-primary w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold rounded-full whitespace-nowrap"
                 >
                   <Play className="w-3.5 h-3.5" />
                   Bangunkan Tab Sekarang
@@ -1079,9 +1085,9 @@ export function MuseBrowserView({
         {companionDockOpen && activeAccount && (
           <aside
             aria-label="Companion Cortex Dock dan Jembatan Tab"
-            className="w-full lg:w-96 shrink-0 border-t lg:border-t-0 lg:border-l border-white/10 bg-zinc-900 flex flex-col"
+            className="w-full lg:w-96 shrink-0 border-t lg:border-t-0 lg:border-l border-white/10 bg-zinc-900/75 backdrop-blur-2xl flex flex-col"
           >
-            <div className="p-3.5 bg-zinc-950/70 border-b border-white/10 space-y-2.5">
+            <div className="p-3.5 border-b border-white/10 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h2 className="text-xs font-semibold text-zinc-100">
@@ -1097,19 +1103,19 @@ export function MuseBrowserView({
                   type="button"
                   onClick={() => setCompanionDockOpen(false)}
                   aria-label="Tutup panel pendamping tab"
-                  className="p-1 text-zinc-400 hover:text-zinc-100 rounded"
+                  className="p-1.5 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70 rounded-full"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-1 p-1 bg-zinc-900 border border-white/10 rounded-lg">
+              <div className="grid grid-cols-2 gap-1 p-1 liquid-segmented-track rounded-full">
                 <button
                   type="button"
                   onClick={() => setDockTab("cortex")}
-                  className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  className={`py-1.5 px-2.5 text-xs font-medium rounded-full transition-all whitespace-nowrap ${
                     dockTab === "cortex"
-                      ? "bg-indigo-600 text-white"
+                      ? "liquid-segmented-pill font-semibold"
                       : "text-zinc-400 hover:text-zinc-200"
                   }`}
                 >
@@ -1118,9 +1124,9 @@ export function MuseBrowserView({
                 <button
                   type="button"
                   onClick={() => setDockTab("bridge")}
-                  className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  className={`py-1.5 px-2.5 text-xs font-medium rounded-full transition-all whitespace-nowrap ${
                     dockTab === "bridge"
-                      ? "bg-indigo-600 text-white"
+                      ? "liquid-segmented-pill font-semibold"
                       : "text-zinc-400 hover:text-zinc-200"
                   }`}
                 >
@@ -1131,7 +1137,7 @@ export function MuseBrowserView({
 
             {dockTab === "cortex" ? (
               <div className="p-3.5 space-y-4 flex-1 flex flex-col overflow-y-auto">
-                <div className="bg-zinc-950/70 border border-white/10 rounded-xl p-3.5">
+                <div className="bg-zinc-950/60 border border-white/10 rounded-2xl p-3.5">
                   <MemoryBudgetBar
                     account={activeAccount}
                     cortexState={sharedCortex}
@@ -1139,7 +1145,7 @@ export function MuseBrowserView({
                 </div>
 
                 {/* Part A: 1-Click Direct Inject & Bootstrap Context Handshake */}
-                <div className="bg-zinc-950/70 border border-white/10 rounded-xl p-3.5 space-y-2.5">
+                <div className="bg-zinc-950/60 border border-white/10 rounded-2xl p-3.5 space-y-2.5">
                   <div>
                     <h3 className="text-xs font-semibold text-zinc-100">
                       1-Klik Suntikkan Konteks & Prompt Vault
@@ -1159,14 +1165,14 @@ export function MuseBrowserView({
                       value={bootstrapObjective}
                       onChange={(e) => setBootstrapObjective(e.target.value)}
                       placeholder="Sasaran tugas saat ini (opsional)..."
-                      className="w-full px-2.5 py-1.5 text-xs bg-zinc-900 border border-white/10 rounded-lg text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      className="w-full px-3 py-1.5 text-xs bg-zinc-900 border border-white/10 rounded-xl text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
                     />
                   </div>
 
                   <button
                     type="button"
                     onClick={() => void handleDirectInjectBootstrap()}
-                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors whitespace-nowrap"
+                    className="liquid-btn-primary w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-full whitespace-nowrap"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
                     Suntikkan Context Handshake ke Chat
@@ -1176,7 +1182,7 @@ export function MuseBrowserView({
                     <button
                       type="button"
                       onClick={() => void handleCopyBootstrapPacket()}
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-white/10 rounded-lg transition-colors whitespace-nowrap"
+                      className="liquid-btn-glass inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-full whitespace-nowrap"
                     >
                       <Copy className="w-3.5 h-3.5" />
                       Salin Paket
@@ -1184,7 +1190,7 @@ export function MuseBrowserView({
                     <button
                       type="button"
                       onClick={handleDownloadBootstrapPacket}
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-white/10 rounded-lg transition-colors whitespace-nowrap"
+                      className="liquid-btn-glass inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-full whitespace-nowrap"
                     >
                       <Download className="w-3.5 h-3.5" />
                       Unduh .md
@@ -1201,7 +1207,7 @@ export function MuseBrowserView({
                         <button
                           type="button"
                           onClick={onOpenPromptVaultSettings}
-                          className="text-indigo-400 hover:text-indigo-300"
+                          className="text-indigo-400 hover:underline"
                         >
                           + Kelola Vault
                         </button>
@@ -1215,7 +1221,7 @@ export function MuseBrowserView({
                               : promptTemplates[0]?.id ?? ""
                           }
                           onChange={(e) => setSelectedVaultTplId(e.target.value)}
-                          className="flex-1 min-w-0 px-2 py-1.5 text-xs bg-zinc-900 border border-white/15 rounded-lg text-zinc-100"
+                          className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-zinc-900 border border-white/15 rounded-xl text-zinc-100"
                         >
                           {promptTemplates.map((tpl) => (
                             <option key={tpl.id} value={tpl.id}>
@@ -1226,7 +1232,7 @@ export function MuseBrowserView({
                         <button
                           type="button"
                           onClick={() => void handleInjectSelectedVaultTemplate()}
-                          className="px-2.5 py-1.5 text-xs font-medium text-indigo-200 bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/30 rounded-lg whitespace-nowrap shrink-0"
+                          className="px-3 py-1.5 text-xs font-medium text-indigo-200 bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/30 rounded-full whitespace-nowrap shrink-0"
                         >
                           Suntik
                         </button>
@@ -1242,7 +1248,7 @@ export function MuseBrowserView({
                       <button
                         type="button"
                         onClick={() => void handleCopyDeterministicBundle()}
-                        className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-cyan-200 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/30 rounded-lg transition-colors whitespace-nowrap"
+                        className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-cyan-200 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/30 rounded-full transition-colors whitespace-nowrap"
                       >
                         <Copy className="w-3.5 h-3.5" />
                         Salin AGENTS+STATE
@@ -1250,7 +1256,7 @@ export function MuseBrowserView({
                       <button
                         type="button"
                         onClick={handleDownloadDeterministicBundle}
-                        className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-white/10 rounded-lg transition-colors whitespace-nowrap"
+                        className="liquid-btn-glass inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-full whitespace-nowrap"
                       >
                         <FileJson className="w-3.5 h-3.5" />
                         Unduh AGENTS+STATE
@@ -1271,7 +1277,7 @@ export function MuseBrowserView({
                 {/* Part B: 1-Click Pull & Capture Web Output back into Shared Cortex */}
                 <form
                   onSubmit={handleCaptureWebSubmit}
-                  className="bg-zinc-950/70 border border-white/10 rounded-xl p-3.5 space-y-2.5"
+                  className="bg-zinc-950/60 border border-white/10 rounded-2xl p-3.5 space-y-2.5"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div>
@@ -1285,7 +1291,7 @@ export function MuseBrowserView({
                     <button
                       type="button"
                       onClick={handlePullOutputFromTab}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-cyan-200 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/30 rounded-md whitespace-nowrap shrink-0"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-cyan-200 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/30 rounded-full whitespace-nowrap shrink-0"
                     >
                       <ArrowDownToLine className="w-3 h-3" />
                       Tarik dari Tab
@@ -1303,7 +1309,7 @@ export function MuseBrowserView({
                       id="capture-target-select"
                       value={captureTarget}
                       onChange={(e) => setCaptureTarget(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs bg-zinc-900 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      className="w-full px-2.5 py-1.5 text-xs bg-zinc-900 border border-white/15 rounded-xl text-zinc-100 focus:outline-none"
                     >
                       <option value="episodic_only">
                         Simpan Cepat ke Episodic Bus (Instan)
@@ -1329,14 +1335,14 @@ export function MuseBrowserView({
                       value={capturedWebText}
                       onChange={(e) => setCapturedWebText(e.target.value)}
                       placeholder={`Klik 'Tarik dari Tab' atau tempel hasil kerja ${activeAccount.containerId}...`}
-                      className="w-full px-2.5 py-2 text-xs bg-zinc-900 border border-white/15 rounded-lg text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      className="w-full px-3 py-2 text-xs bg-zinc-900 border border-white/15 rounded-xl text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
                     />
                   </div>
 
                   <button
                     type="submit"
                     disabled={capturingBusy || !capturedWebText.trim()}
-                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors disabled:opacity-40 whitespace-nowrap"
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-full transition-colors disabled:opacity-40 whitespace-nowrap"
                   >
                     <Cpu className="w-3.5 h-3.5" />
                     {capturingBusy
@@ -1347,7 +1353,7 @@ export function MuseBrowserView({
                   {captureFeedback && (
                     <div
                       role={captureFeedback.ok ? "status" : "alert"}
-                      className={`p-2.5 rounded-lg text-[11px] flex items-start gap-1.5 ${
+                      className={`p-2.5 rounded-xl text-[11px] flex items-start gap-1.5 ${
                         captureFeedback.ok
                           ? "bg-emerald-500/15 border border-emerald-500/30 text-emerald-200"
                           : "bg-rose-500/15 border border-rose-500/30 text-rose-200"
@@ -1367,7 +1373,7 @@ export function MuseBrowserView({
                   <button
                     type="button"
                     onClick={onJumpToCortexStudio}
-                    className="w-full px-3 py-2 text-xs font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-white/10 rounded-lg transition-colors"
+                    className="liquid-btn-glass w-full px-3.5 py-2 text-xs font-medium rounded-full"
                   >
                     Buka Studio Memori & Pola Proyek ({sharedCortex.projectCapsules.length} Kapsul)
                   </button>
@@ -1381,7 +1387,7 @@ export function MuseBrowserView({
                 <button
                   type="button"
                   onClick={onOpenAddAccountModal}
-                  className="px-3 py-1.5 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg"
+                  className="liquid-btn-primary px-4 py-1.5 text-xs font-semibold rounded-full"
                 >
                   Tambah Akun Kedua
                 </button>
@@ -1390,7 +1396,7 @@ export function MuseBrowserView({
               <div className="p-3.5 space-y-4 flex-1 flex flex-col overflow-y-auto">
                 <form
                   onSubmit={handleQuickBridgeSubmit}
-                  className="bg-zinc-950/70 border border-white/10 rounded-xl p-3.5 space-y-3"
+                  className="bg-zinc-950/60 border border-white/10 rounded-2xl p-3.5 space-y-3"
                 >
                   <div>
                     <label
@@ -1403,7 +1409,7 @@ export function MuseBrowserView({
                       id="quick-bridge-target"
                       value={selectedTargetAccount?.id ?? ""}
                       onChange={(e) => setTargetAccountId(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs bg-zinc-900 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      className="w-full px-2.5 py-1.5 text-xs bg-zinc-900 border border-white/15 rounded-xl text-zinc-100 focus:outline-none"
                     >
                       {otherAccounts.map((acc) => (
                         <option key={acc.id} value={acc.id}>
@@ -1426,7 +1432,7 @@ export function MuseBrowserView({
                       value={quickNote}
                       onChange={(e) => setQuickNote(e.target.value)}
                       placeholder={`Tempel hasil atau instruksi dari ${activeAccount.handle} untuk dikirim ke ${selectedTargetAccount?.handle ?? "akun lain"}...`}
-                      className="w-full px-2.5 py-2 text-xs bg-zinc-900 border border-white/15 rounded-lg text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      className="w-full px-3 py-2 text-xs bg-zinc-900 border border-white/15 rounded-xl text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
                     />
                   </div>
 
@@ -1443,7 +1449,7 @@ export function MuseBrowserView({
                   <button
                     type="submit"
                     disabled={targetLoading || !quickNote.trim()}
-                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors disabled:opacity-45"
+                    className="liquid-btn-primary w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-full disabled:opacity-45"
                   >
                     <Send className="w-3.5 h-3.5" />
                     {targetLoading
@@ -1462,7 +1468,7 @@ export function MuseBrowserView({
                 </form>
 
                 {selectedTargetAccount && (
-                  <div className="bg-zinc-950/70 border border-white/10 rounded-xl p-3.5 space-y-2.5 flex-1">
+                  <div className="bg-zinc-950/60 border border-white/10 rounded-2xl p-3.5 space-y-2.5 flex-1">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-semibold text-zinc-200">
                         Riwayat {selectedTargetAccount.name}
@@ -1475,7 +1481,7 @@ export function MuseBrowserView({
                       {selectedTargetAccount.messages.slice(-3).map((m) => (
                         <div
                           key={m.id}
-                          className="p-2.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-300 space-y-1"
+                          className="p-2.5 rounded-xl bg-zinc-900/80 border border-white/10 text-xs text-zinc-300 space-y-1"
                         >
                           <div className="flex items-center justify-between text-[11px] text-zinc-400">
                             <span className="font-semibold text-zinc-200">
@@ -1498,7 +1504,7 @@ export function MuseBrowserView({
                   <button
                     type="button"
                     onClick={onJumpToFullBridge}
-                    className="w-full px-3 py-2 text-xs font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-white/10 rounded-lg transition-colors"
+                    className="liquid-btn-glass w-full px-3.5 py-2 text-xs font-medium rounded-full"
                   >
                     Buka Ruang Penuh Muse Chat ({bridges.length} Kanal)
                   </button>

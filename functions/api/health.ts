@@ -8,7 +8,9 @@ export async function onRequestGet(ctx: EdgeExecutionContext): Promise<Response>
   const pinCfg = await loadPinConfig(ctx.env);
   return jsonResponse({
     ok: true,
-    version: "5.2.0",
+    version: "5.3.0",
+    uiEdition: "apple-liquid-glass",
+    themes: ["light", "dark"],
     service: "musehub-studio-edge",
     runtime: "cloudflare-pages",
     kvBound: Boolean(ctx.env?.MUSEHUB_KV),

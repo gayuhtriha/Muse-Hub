@@ -28,7 +28,6 @@ export function MemoryBudgetBar({
     serverCapChars,
   } = breakdown;
 
-  // Compute discrete segment counts out of 24 (proportional to maxSafeChars = 5,700)
   const calcSegs = (chars: number) => {
     if (chars <= 0) return 0;
     return Math.max(1, Math.round((chars / maxSafeChars) * TOTAL_SEGMENTS));
@@ -39,7 +38,6 @@ export function MemoryBudgetBar({
   let capSegs = calcSegs(capsuleChars);
   let epSegs = calcSegs(episodicChars);
 
-  // Clamp total filled segments <= TOTAL_SEGMENTS
   while (localSegs + dnaSegs + capSegs + epSegs > TOTAL_SEGMENTS) {
     if (capSegs >= localSegs && capSegs >= dnaSegs && capSegs > 1) {
       capSegs -= 1;
@@ -66,11 +64,11 @@ export function MemoryBudgetBar({
   const segColorClass = (
     kind: "local" | "dna" | "capsule" | "episodic" | "empty"
   ) => {
-    if (kind === "local") return "bg-indigo-400";
+    if (kind === "local") return "bg-indigo-500";
     if (kind === "dna") return "bg-cyan-400";
     if (kind === "capsule") return "bg-emerald-400";
     if (kind === "episodic") return "bg-amber-400";
-    return "bg-zinc-800";
+    return "bg-zinc-800/80";
   };
 
   return (
@@ -94,12 +92,14 @@ export function MemoryBudgetBar({
         </span>
       </div>
 
-      {/* 24-Segment Precision Meter (Zero Inline Styles) */}
-      <div className="grid grid-cols-12 sm:grid-cols-24 gap-0.5 h-2">
+      {/* 24-Segment Apple Capsule Precision Meter */}
+      <div className="grid grid-cols-12 sm:grid-cols-24 gap-0.5 h-2 p-0.5 rounded-full bg-zinc-950/60 border border-white/10">
         {segments.map((kind, idx) => (
           <div
             key={idx}
-            className={`rounded-[2px] h-full ${segColorClass(kind)}`}
+            className={`rounded-full h-full transition-colors ${segColorClass(
+              kind
+            )}`}
           />
         ))}
       </div>

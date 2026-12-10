@@ -117,9 +117,9 @@ export function AccountFormModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="account-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center liquid-modal-backdrop p-4 overflow-y-auto"
     >
-      <div className="bg-zinc-900 border border-white/15 rounded-xl max-w-xl w-full p-6 space-y-5 my-8">
+      <div className="liquid-glass-modal rounded-3xl max-w-xl w-full p-6 space-y-5 my-8">
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2
@@ -130,7 +130,7 @@ export function AccountFormModal({
                 ? `Edit Kontainer Akun ${editingAccount.name} (${editingAccount.containerId})`
                 : `Tambah Kontainer Akun Muse AI Baru (${nextContainerId})`}
             </h2>
-            <p className="text-xs text-zinc-400 mt-1">
+            <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
               Kontainer baru otomatis memiliki cookie jar Cloudflare KV & storage
               lokal terpisah serta mewarisi pola proyek dari Shared Cortex.
             </p>
@@ -139,7 +139,7 @@ export function AccountFormModal({
             type="button"
             onClick={onClose}
             aria-label="Tutup formulir akun"
-            className="p-1.5 text-zinc-400 hover:text-zinc-100 rounded-lg"
+            className="p-1.5 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70 rounded-full transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
@@ -160,7 +160,7 @@ export function AccountFormModal({
                 value={name}
                 onChange={(e) => handleNameChange(e.target.value)}
                 placeholder="Contoh: Muse Utama / Akun 01"
-                className="w-full px-3 py-2 text-sm bg-zinc-950 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-full px-3.5 py-2 text-sm bg-zinc-950/80 border border-white/15 rounded-xl text-zinc-100 focus:outline-none"
               />
               {errors.name && (
                 <p role="alert" className="mt-1 text-xs text-rose-400">
@@ -185,7 +185,7 @@ export function AccountFormModal({
                   setHandle(e.target.value);
                 }}
                 placeholder="@muse.utama"
-                className="w-full px-3 py-2 text-sm font-mono bg-zinc-950 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-full px-3.5 py-2 text-sm font-mono bg-zinc-950/80 border border-white/15 rounded-xl text-zinc-100 focus:outline-none"
               />
               {errors.handle && (
                 <p role="alert" className="mt-1 text-xs text-rose-400">
@@ -209,7 +209,7 @@ export function AccountFormModal({
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="email-akun@domain.com"
-                className="w-full px-3 py-2 text-sm bg-zinc-950 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-full px-3.5 py-2 text-sm bg-zinc-950/80 border border-white/15 rounded-xl text-zinc-100 focus:outline-none"
               />
               {errors.email && (
                 <p role="alert" className="mt-1 text-xs text-rose-400">
@@ -231,7 +231,7 @@ export function AccountFormModal({
                 value={role}
                 onChange={(e) => setRole(e.target.value)}
                 placeholder="Arsitek Sistem / Produksi"
-                className="w-full px-3 py-2 text-sm bg-zinc-950 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-full px-3.5 py-2 text-sm bg-zinc-950/80 border border-white/15 rounded-xl text-zinc-100 focus:outline-none"
               />
               {errors.role && (
                 <p role="alert" className="mt-1 text-xs text-rose-400">
@@ -255,7 +255,7 @@ export function AccountFormModal({
                 value={portalUrl}
                 onChange={(e) => setPortalUrl(e.target.value)}
                 placeholder="https://muse.ai/"
-                className="w-full px-3 py-2 text-sm font-mono bg-zinc-950 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-full px-3.5 py-2 text-sm font-mono bg-zinc-950/80 border border-white/15 rounded-xl text-zinc-100 focus:outline-none"
               />
               {errors.portalUrl && (
                 <p role="alert" className="mt-1 text-xs text-rose-400">
@@ -268,17 +268,17 @@ export function AccountFormModal({
               <span className="block text-xs font-medium text-zinc-300 mb-1.5">
                 Warna Identitas Kontainer
               </span>
-              <div className="flex items-center gap-2 px-3 py-2 bg-zinc-950 border border-white/15 rounded-lg">
+              <div className="flex items-center gap-2 px-3.5 py-2 bg-zinc-950/80 border border-white/15 rounded-xl">
                 {ACCENT_COLOR_OPTIONS.map((opt) => (
                   <button
                     key={opt.key}
                     type="button"
                     onClick={() => setAccentColor(opt.key)}
                     aria-label={`Pilih warna kontainer ${opt.label}`}
-                    className={`w-5 h-5 rounded-full ${opt.swatchBg} ${
+                    className={`w-5 h-5 rounded-full transition-transform ${opt.swatchBg} ${
                       accentColor === opt.key
-                        ? "ring-2 ring-white ring-offset-2 ring-offset-zinc-950"
-                        : "opacity-55 hover:opacity-100"
+                        ? "ring-2 ring-indigo-500 ring-offset-2 ring-offset-zinc-950 scale-110"
+                        : "opacity-60 hover:opacity-100"
                     }`}
                   />
                 ))}
@@ -286,7 +286,7 @@ export function AccountFormModal({
             </div>
           </div>
 
-          <div className="p-3.5 bg-zinc-950/80 border border-white/10 rounded-lg space-y-3">
+          <div className="p-3.5 bg-zinc-950/60 border border-white/10 rounded-2xl space-y-3">
             <label className="flex items-center justify-between gap-3 cursor-pointer">
               <div>
                 <span className="block text-xs font-semibold text-zinc-200">
@@ -315,7 +315,7 @@ export function AccountFormModal({
                     return (
                       <label
                         key={cap.id}
-                        className={`flex items-center gap-2 px-2.5 py-1.5 rounded-md border text-xs cursor-pointer transition-colors ${
+                        className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl border text-xs cursor-pointer transition-colors ${
                           checked
                             ? "bg-indigo-500/15 border-indigo-400/35 text-zinc-100"
                             : "bg-zinc-900/70 border-white/10 text-zinc-400"
@@ -349,7 +349,7 @@ export function AccountFormModal({
               value={systemPrompt}
               onChange={(e) => setSystemPrompt(e.target.value)}
               placeholder="Jelaskan fokus keahlian, gaya analisis, dan batasan jawaban akun Muse ini..."
-              className="w-full px-3 py-2 text-sm bg-zinc-950 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full px-3.5 py-2 text-sm bg-zinc-950/80 border border-white/15 rounded-xl text-zinc-100 focus:outline-none"
             />
             {errors.systemPrompt && (
               <p role="alert" className="mt-1 text-xs text-rose-400">
@@ -371,21 +371,21 @@ export function AccountFormModal({
               value={memoryContext}
               onChange={(e) => setMemoryContext(e.target.value)}
               placeholder="Konteks khusus yang hanya berlaku untuk kontainer akun ini..."
-              className="w-full px-3 py-2 text-sm bg-zinc-950 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full px-3.5 py-2 text-sm bg-zinc-950/80 border border-white/15 rounded-xl text-zinc-100 focus:outline-none"
             />
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/10">
+          <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-white/10">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="liquid-btn-glass px-4 py-2 text-xs font-medium rounded-full whitespace-nowrap shrink-0"
             >
               Batal
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="liquid-btn-primary px-5 py-2 text-xs font-semibold rounded-full whitespace-nowrap shrink-0"
             >
               {editingAccount ? "Simpan Perubahan" : "Buat Kontainer Akun"}
             </button>

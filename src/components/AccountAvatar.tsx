@@ -28,12 +28,12 @@ export function AccountAvatar({
 
   const sizeClass =
     size === "sm"
-      ? "w-8 h-8 text-xs"
+      ? "w-8 h-8 text-xs rounded-xl"
       : size === "lg"
-        ? "w-11 h-11 text-sm"
-        : "w-9 h-9 text-xs";
+        ? "w-11 h-11 text-sm rounded-2xl"
+        : "w-9 h-9 text-xs rounded-xl";
 
-  const ringClass = accentColor ? accent.ring : "border border-white/10";
+  const ringClass = accentColor ? accent.ring : "border border-white/15";
 
   if (avatarUrl && isSafeAvatarUrl(avatarUrl) && !imgError) {
     return (
@@ -42,7 +42,7 @@ export function AccountAvatar({
         alt={`Foto profil akun ${name}`}
         referrerPolicy="no-referrer"
         onError={() => setImgError(true)}
-        className={`${sizeClass} rounded-lg object-cover ${ringClass} shrink-0 bg-zinc-800`}
+        className={`${sizeClass} object-cover ${ringClass} shrink-0 bg-zinc-800`}
       />
     );
   }
@@ -52,7 +52,7 @@ export function AccountAvatar({
   return (
     <div
       aria-hidden="true"
-      className={`${sizeClass} rounded-lg bg-zinc-800/90 ${ringClass} text-zinc-100 font-semibold flex items-center justify-center shrink-0 select-none`}
+      className={`${sizeClass} bg-zinc-800/85 ${ringClass} text-zinc-100 font-semibold tracking-tight flex items-center justify-center shrink-0 select-none`}
     >
       {initials || <User className="w-4 h-4 text-zinc-400" />}
     </div>
