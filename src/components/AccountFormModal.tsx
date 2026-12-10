@@ -2,7 +2,11 @@ import { useState } from "react";
 import type { FormEvent } from "react";
 import { X } from "lucide-react";
 import type { MuseAccount, NewAccountInput } from "../utils/museWorkspaceLogic";
-import { validateAccountInput } from "../utils/museWorkspaceLogic";
+import {
+  getNextAvailableContainerId,
+  normalizeHandle,
+  validateAccountInput,
+} from "../utils/museWorkspaceLogic";
 import type { ProjectCapsule } from "../utils/sharedCortexLogic";
 import {
   ACCENT_COLOR_OPTIONS,
@@ -24,30 +28,49 @@ export function AccountFormModal({
   onClose,
   onSubmitAccount,
 }: AccountFormModalProps) {
+  const nextContainerId = getNextAvailableContainerId(existingAccounts);
   const [name, setName] = useState(editingAccount?.name ?? "");
   const [handle, setHandle] = useState(editingAccount?.handle ?? "");
+  const [handleTouched, setHandleTouched] = useState(Boolean(editingAccount));
   const [email, setEmail] = useState(editingAccount?.email ?? "");
-  const [role, setRole] = useState(editingAccount?.role ?? "");
+  const [role, setRole] = useState(
+    editingAccount?.role ?? "Sesi Web Muse AI Terisolasi"
+  );
   const [portalUrl, setPortalUrl] = useState(
     editingAccount?.portalUrl ?? "https://muse.ai/"
   );
   const [accentColor, setAccentColor] = useState<string>(
-    normalizeAccentColor(editingAccount?.accentColor)
+    editingAccount?.accentColor
+      ? normalizeAccentColor(editingAccount.accentColor)
+      : ACCENT_COLOR_OPTIONS[existingAccounts.length % ACCENT_COLOR_OPTIONS.length]
+          .key
   );
   const [inheritGlobalDna, setInheritGlobalDna] = useState<boolean>(
     editingAccount ? editingAccount.inheritGlobalDna !== false : true
   );
   const [subscribedCapsuleIds, setSubscribedCapsuleIds] = useState<string[]>(
-    editingAccount?.subscribedCapsuleIds ??
-      projectCapsules.map((c) => c.id)
+    editingAccount?.subscribedCapsuleIds ?? projectCapsules.map((c) => c.id)
   );
   const [systemPrompt, setSystemPrompt] = useState(
-    editingAccount?.systemPrompt ?? ""
+    editingAccount?.systemPrompt ??
+      "Pertahankan konteks proyek aktif secara terstruktur, presisi, dan terisolasi per kontainer."
   );
   const [memoryContext, setMemoryContext] = useState(
     editingAccount?.memoryContext ?? ""
   );
   const [errors, setErrors] = useState<Record<string, string>>({});
+
+  const handleNameChange = (nextName: string) => {
+    setName(nextName);
+    if (!handleTouched && !editingAccount) {
+      const slug = nextName
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, ".")
+        .replace(/^\.+|\.+$/g, "");
+      setHandle(slug ? `@${slug}` : "");
+    }
+  };
 
   const toggleCapsule = (capsuleId: string) => {
     setSubscribedCapsuleIds((prev) =>
@@ -59,9 +82,12 @@ export function AccountFormModal({
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
+    const resolvedHandle =
+      handle.trim() ||
+      (name.trim() ? normalizeHandle(name.trim()) : "");
     const payload: NewAccountInput = {
       name,
-      handle,
+      handle: resolvedHandle,
       email,
       role,
       portalUrl,
@@ -102,10 +128,11 @@ export function AccountFormModal({
             >
               {editingAccount
                 ? `Edit Kontainer Akun ${editingAccount.name} (${editingAccount.containerId})`
-                : "Tambah Kontainer Akun Muse AI Baru"}
+                : `Tambah Kontainer Akun Muse AI Baru (${nextContainerId})`}
             </h2>
             <p className="text-xs text-zinc-400 mt-1">
-              Akun baru otomatis memperoleh kontainer sesi terisolasi dan dapat langsung mewarisi pola proyek dari Shared Cortex.
+              Kontainer baru otomatis memiliki cookie jar Cloudflare KV & storage
+              lokal terpisah serta mewarisi pola proyek dari Shared Cortex.
             </p>
           </div>
           <button
@@ -125,14 +152,14 @@ export function AccountFormModal({
                 htmlFor="acc-name-input"
                 className="block text-xs font-medium text-zinc-300 mb-1"
               >
-                Nama Akun / Persona *
+                Nama Label Akun *
               </label>
               <input
                 id="acc-name-input"
                 type="text"
                 value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Contoh: Nadia Riset"
+                onChange={(e) => handleNameChange(e.target.value)}
+                placeholder="Contoh: Muse Utama / Akun 01"
                 className="w-full px-3 py-2 text-sm bg-zinc-950 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
               {errors.name && (
@@ -147,14 +174,17 @@ export function AccountFormModal({
                 htmlFor="acc-handle-input"
                 className="block text-xs font-medium text-zinc-300 mb-1"
               >
-                Handle Muse *
+                Handle Kontainer *
               </label>
               <input
                 id="acc-handle-input"
                 type="text"
                 value={handle}
-                onChange={(e) => setHandle(e.target.value)}
-                placeholder="@muse.nadia"
+                onChange={(e) => {
+                  setHandleTouched(true);
+                  setHandle(e.target.value);
+                }}
+                placeholder="@muse.utama"
                 className="w-full px-3 py-2 text-sm font-mono bg-zinc-950 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
               {errors.handle && (
@@ -171,14 +201,14 @@ export function AccountFormModal({
                 htmlFor="acc-email-input"
                 className="block text-xs font-medium text-zinc-300 mb-1"
               >
-                Email Identitas Sesi *
+                Email Login Akun Muse *
               </label>
               <input
                 id="acc-email-input"
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="nadia@agensi-studio.id"
+                placeholder="email-akun@domain.com"
                 className="w-full px-3 py-2 text-sm bg-zinc-950 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
               {errors.email && (
@@ -193,14 +223,14 @@ export function AccountFormModal({
                 htmlFor="acc-role-input"
                 className="block text-xs font-medium text-zinc-300 mb-1"
               >
-                Peran Spesialisasi *
+                Peran / Fokus Kontainer *
               </label>
               <input
                 id="acc-role-input"
                 type="text"
                 value={role}
                 onChange={(e) => setRole(e.target.value)}
-                placeholder="Arsitek Otomasi & QA"
+                placeholder="Arsitek Sistem / Produksi"
                 className="w-full px-3 py-2 text-sm bg-zinc-950 border border-white/15 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
               {errors.role && (
@@ -256,7 +286,6 @@ export function AccountFormModal({
             </div>
           </div>
 
-          {/* Shared Engineering Cortex Inheritance Block */}
           <div className="p-3.5 bg-zinc-950/80 border border-white/10 rounded-lg space-y-3">
             <label className="flex items-center justify-between gap-3 cursor-pointer">
               <div>

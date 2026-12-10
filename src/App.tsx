@@ -28,6 +28,7 @@ import {
   INITIAL_MUSE_ACCOUNTS,
   INITIAL_OPERATOR_NOTES,
   INITIAL_SHARED_CORTEX,
+  purgeLegacyDummySeedData,
 } from "./data/seedWorkspace";
 import type {
   BridgeChannel,
@@ -162,16 +163,27 @@ function loadInitialState(): PersistedWorkspaceState {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<PersistedWorkspaceState>;
       if (Array.isArray(parsed.accounts) && Array.isArray(parsed.bridges)) {
-        const loadedCortex: SharedCortexState = isValidSharedCortexState(
+        const rawCortex: SharedCortexState = isValidSharedCortexState(
           parsed.sharedCortex
         )
           ? parsed.sharedCortex
           : INITIAL_SHARED_CORTEX;
+        const rawNotes = Array.isArray(parsed.operatorNotes)
+          ? parsed.operatorNotes
+          : INITIAL_OPERATOR_NOTES;
+
+        const purged = purgeLegacyDummySeedData({
+          accounts: parsed.accounts,
+          bridges: parsed.bridges,
+          operatorNotes: rawNotes,
+          sharedCortex: rawCortex,
+        });
 
         const hydratedAccounts = hydrateAccountsWithCortexDefaults(
-          parsed.accounts,
-          loadedCortex
+          purged.accounts,
+          purged.sharedCortex
         );
+        const validAccountIds = new Set(hydratedAccounts.map((a) => a.id));
 
         const loadedMaxIframes = clampMaxActiveIframes(
           typeof parsed.maxActiveIframes === "number"
@@ -179,9 +191,13 @@ function loadInitialState(): PersistedWorkspaceState {
             : DEFAULT_MAX_ACTIVE_IFRAMES
         );
 
+        const filteredStoredTabs = Array.isArray(parsed.browserTabs)
+          ? parsed.browserTabs.filter((t) => validAccountIds.has(t.accountId))
+          : [];
+
         const rawTabs =
-          Array.isArray(parsed.browserTabs) && parsed.browserTabs.length > 0
-            ? parsed.browserTabs.map((t, idx) => ({
+          filteredStoredTabs.length > 0
+            ? filteredStoredTabs.map((t, idx) => ({
                 ...t,
                 frameUrl: t.frameUrl || t.currentUrl || "https://muse.ai/",
                 reloadNonce:
@@ -196,10 +212,10 @@ function loadInitialState(): PersistedWorkspaceState {
             : buildInitialBrowserTabs(hydratedAccounts);
 
         const resolvedActiveTabId =
-          parsed.activeTabAccountId ||
-          rawTabs[0]?.accountId ||
-          hydratedAccounts[0]?.id ||
-          "";
+          parsed.activeTabAccountId &&
+          validAccountIds.has(parsed.activeTabAccountId)
+            ? parsed.activeTabAccountId
+            : rawTabs[0]?.accountId || hydratedAccounts[0]?.id || "";
 
         const tabs = rebalanceActiveTabs(
           rawTabs,
@@ -207,14 +223,13 @@ function loadInitialState(): PersistedWorkspaceState {
           loadedMaxIframes
         );
 
-        const loadedNotes =
-          Array.isArray(parsed.operatorNotes) && parsed.operatorNotes.length > 0
-            ? parsed.operatorNotes
-            : INITIAL_OPERATOR_NOTES;
+        const cleanPaneIds = Array.isArray(parsed.paneAccountIds)
+          ? parsed.paneAccountIds.filter((id) => validAccountIds.has(id))
+          : [];
 
         return {
           accounts: hydratedAccounts,
-          bridges: parsed.bridges,
+          bridges: purged.bridges,
           layoutMode:
             parsed.layoutMode === 1 ||
             parsed.layoutMode === 2 ||
@@ -222,15 +237,14 @@ function loadInitialState(): PersistedWorkspaceState {
               ? parsed.layoutMode
               : 2,
           paneAccountIds:
-            Array.isArray(parsed.paneAccountIds) &&
-            parsed.paneAccountIds.length > 0
-              ? parsed.paneAccountIds
+            cleanPaneIds.length > 0
+              ? cleanPaneIds
               : hydratedAccounts.map((a) => a.id),
           browserTabs: tabs,
           activeTabAccountId: resolvedActiveTabId,
           maxActiveIframes: loadedMaxIframes,
-          operatorNotes: loadedNotes,
-          sharedCortex: loadedCortex,
+          operatorNotes: purged.operatorNotes,
+          sharedCortex: purged.sharedCortex,
         };
       }
     }
@@ -316,6 +330,7 @@ export default function App() {
 
   // Account Modal state
   const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [confirmClearPending, setConfirmClearPending] = useState(false);
   const [editingAccount, setEditingAccount] = useState<MuseAccount | null>(
     null
   );
@@ -1866,19 +1881,36 @@ export default function App() {
   };
 
   const handleResetDemoData = () => {
+    if (!confirmClearPending) {
+      setConfirmClearPending(true);
+      setTimeout(() => setConfirmClearPending(false), 4000);
+      return;
+    }
+    setConfirmClearPending(false);
     handleStopRelay();
-    const seedTabs = buildInitialBrowserTabs(INITIAL_MUSE_ACCOUNTS);
-    setAccounts(INITIAL_MUSE_ACCOUNTS);
-    setBridges(INITIAL_BRIDGE_CHANNELS);
+    for (const acc of accounts) {
+      if (acc.containerId) {
+        fetch("/api/muse/clear-container-cookies", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Requested-With": "MuseHub",
+          },
+          body: JSON.stringify({ containerId: acc.containerId }),
+        }).catch(() => {});
+      }
+    }
+    setAccounts([]);
+    setBridges([]);
     setSharedCortex(INITIAL_SHARED_CORTEX);
     setLayoutMode(2);
-    setPaneAccountIds(INITIAL_MUSE_ACCOUNTS.map((a) => a.id));
-    setBrowserTabs(seedTabs);
-    setActiveTabAccountId(seedTabs[0]?.accountId ?? "");
+    setPaneAccountIds([]);
+    setBrowserTabs([]);
+    setActiveTabAccountId("");
     setMaxActiveIframes(DEFAULT_MAX_ACTIVE_IFRAMES);
-    setSelectedBridgeId(INITIAL_BRIDGE_CHANNELS[0].id);
-    setOperatorNotes(INITIAL_OPERATOR_NOTES);
-    setSelectedNoteId(INITIAL_OPERATOR_NOTES[0].id);
+    setSelectedBridgeId("");
+    setOperatorNotes([]);
+    setSelectedNoteId("");
     setMobileDrawerOpen(false);
   };
 
@@ -2142,14 +2174,24 @@ export default function App() {
         <button
           type="button"
           onClick={handleResetDemoData}
-          aria-label="Pulihkan Data Awal"
-          title="Pulihkan Data Awal"
+          aria-label="Kosongkan Ruang Kerja"
+          title="Kosongkan Ruang Kerja"
           className={`w-full inline-flex items-center justify-center gap-1.5 ${
             collapsed ? "p-2" : "px-3 py-1.5"
-          } text-xs text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900 rounded-lg transition-colors whitespace-nowrap`}
+          } text-xs ${
+            confirmClearPending
+              ? "text-rose-200 bg-rose-500/20 border border-rose-400/40"
+              : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900"
+          } rounded-lg transition-colors whitespace-nowrap`}
         >
           <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-          {!collapsed && <span>Pulihkan Data Awal</span>}
+          {!collapsed && (
+            <span>
+              {confirmClearPending
+                ? "Klik Lagi untuk Kosongkan"
+                : "Kosongkan Ruang Kerja"}
+            </span>
+          )}
         </button>
       </div>
     </div>
