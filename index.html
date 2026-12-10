@@ -21,14 +21,23 @@
     />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
-      rel="stylesheet"
-    />
     <script>
       (function () {
+        try {
+          if (window.self !== window.top && typeof window.name === "string") {
+            var m = window.name.match(/^musehub-frame-(CTR-\d{2,4})$/);
+            if (m && window.location.pathname.indexOf("/muse-web/") !== 0) {
+              var dest =
+                "/muse-web/" +
+                m[1] +
+                window.location.pathname +
+                window.location.search +
+                window.location.hash;
+              window.location.replace(dest);
+              return;
+            }
+          }
+        } catch (e) {}
         try {
           var stored = localStorage.getItem("musehub_theme_v53");
           var prefersLight =
@@ -56,6 +65,12 @@
         } catch (e) {}
       })();
     </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
   </head>
   <body class="antialiased selection:bg-indigo-500/25">
     <div id="root"></div>

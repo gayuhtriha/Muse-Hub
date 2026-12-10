@@ -1033,9 +1033,11 @@ export function MuseBrowserView({
                 ref={(el) => {
                   iframeRefs.current[acc.containerId] = el;
                 }}
+                name={`musehub-frame-${acc.containerId}`}
                 title={`Halaman web Muse AI — ${acc.name} (${acc.containerId})`}
                 src={iframeSrc}
-                referrerPolicy="no-referrer"
+                referrerPolicy="same-origin"
+                allow="clipboard-read; clipboard-write; microphone"
                 className={
                   isSelected
                     ? "w-full flex-1 min-h-[650px] border-0 block bg-white"

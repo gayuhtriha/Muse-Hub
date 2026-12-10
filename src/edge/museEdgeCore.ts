@@ -1,7 +1,9 @@
 import {
   ALLOWED_GATEWAY_ORIGINS,
+  type GatewaySite,
   buildContainerStoragePrefix,
   isValidContainerId,
+  parseGatewaySiteParam,
   resolveSafeGatewayTarget,
 } from "../utils/museBrowserLogic";
 
@@ -47,6 +49,8 @@ export const MAX_CONTAINERS = 50;
 export const MAX_COOKIES_PER_CONTAINER = 50;
 export const MAX_COOKIE_VALUE_LEN = 4096;
 export const COOKIE_KV_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
+export const MIRROR_COOKIE_MAX_CHARS = 3400;
+export const MIRROR_KV_EVENTUAL_WINDOW_MS = 60_000;
 export const MAX_PROMPT_CHARS = 6000;
 export const MAX_PERSONA_CHARS = 3000;
 export const MAX_MEMORY_CHARS = 6000;
@@ -71,11 +75,73 @@ export const BLOCKED_RESPONSE_HEADERS = new Set([
   "strict-transport-security",
 ]);
 
-const memoryCookieFallback = new Map<string, Record<string, string>>();
+interface VersionedCookieJarEntry {
+  jar: Record<string, string>;
+  updatedAt: number;
+}
+
+const memoryCookieFallback = new Map<string, VersionedCookieJarEntry>();
 const aiRateWindowByClient = new Map<string, number[]>();
 
 function cookieKvKey(containerId: string): string {
   return `cookies:${containerId}`;
+}
+
+export function containerMirrorCookieName(containerId: string): string {
+  return `__mh_jar_${containerId}`;
+}
+
+function encodeBase64UrlUtf8(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
+}
+
+function decodeBase64UrlUtf8(encoded: string): string | null {
+  try {
+    const base64 = encoded.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder().decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Safely splits RFC 6265 folded Set-Cookie header strings on commas that begin
+ * a new `<cookie-name>=` pair without splitting `Expires=Thu, 01 Jan 1970...` dates.
+ */
+export function splitFoldedSetCookieHeader(folded: string): string[] {
+  if (!folded || !folded.trim()) return [];
+  return folded
+    .split(/,(?=\s*[!#$%&'*+\-.^_`|~0-9A-Za-z]+=)/g)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export function extractSetCookieHeaders(headers: Headers): string[] {
+  const withGetSetCookie = headers as Headers & {
+    getSetCookie?: () => string[];
+  };
+  if (typeof withGetSetCookie.getSetCookie === "function") {
+    const list = withGetSetCookie.getSetCookie();
+    if (Array.isArray(list) && list.length > 0) {
+      return list.flatMap((entry) => splitFoldedSetCookieHeader(entry));
+    }
+  }
+  const raw = headers.get("set-cookie");
+  return raw ? splitFoldedSetCookieHeader(raw) : [];
 }
 
 export function sanitizeCookieRecord(
@@ -88,6 +154,9 @@ export function sanitizeCookieRecord(
     if (count >= MAX_COOKIES_PER_CONTAINER) break;
     if (
       typeof k !== "string" ||
+      k === "__v" ||
+      k === "__proto__" ||
+      k === "constructor" ||
       !k.trim() ||
       k.length > 256 ||
       /[;\r\n=]/.test(k)
@@ -108,33 +177,101 @@ export function sanitizeCookieRecord(
   return clean;
 }
 
-export async function loadContainerCookieJar(
+function parseStoredKvCookieRecord(rawText: string): VersionedCookieJarEntry {
+  const parsed = JSON.parse(rawText) as Record<string, unknown>;
+  if (
+    parsed &&
+    typeof parsed === "object" &&
+    parsed.__v === 2 &&
+    parsed.cookies &&
+    typeof parsed.cookies === "object"
+  ) {
+    return {
+      jar: sanitizeCookieRecord(parsed.cookies),
+      updatedAt:
+        typeof parsed.updatedAt === "number" && Number.isFinite(parsed.updatedAt)
+          ? parsed.updatedAt
+          : 0,
+    };
+  }
+  return {
+    jar: sanitizeCookieRecord(parsed),
+    updatedAt: 0,
+  };
+}
+
+async function loadVersionedContainerCookieJar(
   env: MuseEdgeEnv,
   containerId: string
-): Promise<Record<string, string>> {
-  if (!isValidContainerId(containerId)) return {};
+): Promise<{ jar: Record<string, string>; updatedAt: number; existsInKv: boolean }> {
+  if (!isValidContainerId(containerId)) {
+    return { jar: {}, updatedAt: 0, existsInKv: false };
+  }
+  const mem = memoryCookieFallback.get(containerId);
   if (env.MUSEHUB_KV) {
     try {
       const raw = await env.MUSEHUB_KV.get(cookieKvKey(containerId));
       if (raw) {
-        const parsed = sanitizeCookieRecord(JSON.parse(raw));
-        memoryCookieFallback.set(containerId, parsed);
-        return parsed;
+        const kvEntry = parseStoredKvCookieRecord(raw);
+        if (
+          mem &&
+          mem.updatedAt > kvEntry.updatedAt &&
+          Date.now() - mem.updatedAt <= MIRROR_KV_EVENTUAL_WINDOW_MS
+        ) {
+          return {
+            jar: { ...mem.jar },
+            updatedAt: mem.updatedAt,
+            existsInKv: true,
+          };
+        }
+        memoryCookieFallback.set(containerId, kvEntry);
+        return {
+          jar: { ...kvEntry.jar },
+          updatedAt: kvEntry.updatedAt,
+          existsInKv: true,
+        };
       }
-      return {};
+      if (
+        mem &&
+        Object.keys(mem.jar).length > 0 &&
+        Date.now() - mem.updatedAt <= 5_000
+      ) {
+        return {
+          jar: { ...mem.jar },
+          updatedAt: mem.updatedAt,
+          existsInKv: false,
+        };
+      }
+      return { jar: {}, updatedAt: 0, existsInKv: false };
     } catch {
       // Fall back to isolate memory store if KV read fails transiently
     }
   }
-  return { ...(memoryCookieFallback.get(containerId) ?? {}) };
+  if (mem) {
+    return {
+      jar: { ...mem.jar },
+      updatedAt: mem.updatedAt,
+      existsInKv: false,
+    };
+  }
+  return { jar: {}, updatedAt: 0, existsInKv: false };
+}
+
+export async function loadContainerCookieJar(
+  env: MuseEdgeEnv,
+  containerId: string
+): Promise<Record<string, string>> {
+  const res = await loadVersionedContainerCookieJar(env, containerId);
+  return res.jar;
 }
 
 export async function saveContainerCookieJar(
   env: MuseEdgeEnv,
   containerId: string,
-  jar: Record<string, string>
-): Promise<void> {
-  if (!isValidContainerId(containerId)) return;
+  jar: Record<string, string>,
+  nowMs = Date.now()
+): Promise<number> {
+  if (!isValidContainerId(containerId)) return nowMs;
   const clean = sanitizeCookieRecord(jar);
   const entries = Object.keys(clean);
 
@@ -143,7 +280,7 @@ export async function saveContainerCookieJar(
     if (env.MUSEHUB_KV) {
       await env.MUSEHUB_KV.delete(cookieKvKey(containerId)).catch(() => {});
     }
-    return;
+    return nowMs;
   }
 
   if (
@@ -153,15 +290,24 @@ export async function saveContainerCookieJar(
     const oldest = memoryCookieFallback.keys().next().value;
     if (oldest) memoryCookieFallback.delete(oldest);
   }
-  memoryCookieFallback.set(containerId, clean);
+  const entry: VersionedCookieJarEntry = {
+    jar: clean,
+    updatedAt: nowMs,
+  };
+  memoryCookieFallback.set(containerId, entry);
 
   if (env.MUSEHUB_KV) {
     await env.MUSEHUB_KV.put(
       cookieKvKey(containerId),
-      JSON.stringify(clean),
+      JSON.stringify({
+        __v: 2,
+        updatedAt: nowMs,
+        cookies: clean,
+      }),
       { expirationTtl: COOKIE_KV_TTL_SECONDS }
     ).catch(() => {});
   }
+  return nowMs;
 }
 
 export async function clearContainerCookieJar(
@@ -175,6 +321,133 @@ export async function clearContainerCookieJar(
   }
 }
 
+export function buildContainerJarMirrorCookieHeader(
+  request: Request,
+  containerId: string,
+  jar: Record<string, string>,
+  updatedAt = Date.now()
+): string | null {
+  if (!isValidContainerId(containerId)) return null;
+  const clean = sanitizeCookieRecord(jar);
+  const keys = Object.keys(clean);
+  if (keys.length === 0) {
+    return buildClearContainerJarMirrorCookieHeader(request, containerId);
+  }
+
+  const encoded = `v1.${encodeBase64UrlUtf8(
+    JSON.stringify({ t: updatedAt, c: clean })
+  )}`;
+  if (encoded.length > MIRROR_COOKIE_MAX_CHARS) {
+    return null;
+  }
+
+  const isHttps = new URL(request.url).protocol === "https:";
+  const attrs = [
+    `${containerMirrorCookieName(containerId)}=${encoded}`,
+    `Path=/muse-web/${containerId}`,
+    "HttpOnly",
+    "SameSite=Lax",
+    `Max-Age=${COOKIE_KV_TTL_SECONDS}`,
+  ];
+  if (isHttps) attrs.push("Secure");
+  return attrs.join("; ");
+}
+
+export function buildClearContainerJarMirrorCookieHeader(
+  request: Request,
+  containerId: string
+): string {
+  const isHttps = new URL(request.url).protocol === "https:";
+  const attrs = [
+    `${containerMirrorCookieName(containerId)}=`,
+    `Path=/muse-web/${containerId}`,
+    "HttpOnly",
+    "SameSite=Lax",
+    "Max-Age=0",
+  ];
+  if (isHttps) attrs.push("Secure");
+  return attrs.join("; ");
+}
+
+export function parseContainerJarMirrorFromRequest(
+  request: Request,
+  containerId: string
+): VersionedCookieJarEntry | null {
+  if (!isValidContainerId(containerId)) return null;
+  const rawCookie = request.headers.get("cookie");
+  if (!rawCookie) return null;
+  const targetName = containerMirrorCookieName(containerId);
+
+  for (const segment of rawCookie.split(";")) {
+    const eq = segment.indexOf("=");
+    if (eq <= 0) continue;
+    const name = segment.slice(0, eq).trim();
+    if (name !== targetName) continue;
+    const val = segment.slice(eq + 1).trim();
+    if (!val.startsWith("v1.")) return null;
+    const decoded = decodeBase64UrlUtf8(val.slice(3));
+    if (!decoded) return null;
+    try {
+      const parsed = JSON.parse(decoded) as {
+        t?: unknown;
+        c?: unknown;
+      };
+      const jar = sanitizeCookieRecord(parsed?.c);
+      const updatedAt =
+        typeof parsed?.t === "number" && Number.isFinite(parsed.t)
+          ? parsed.t
+          : 0;
+      if (Object.keys(jar).length === 0) return null;
+      return { jar, updatedAt };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves the authoritative container cookie jar across Cloudflare KV and the
+ * path-scoped HttpOnly container mirror cookie (`Path=/muse-web/CTR-XX`).
+ * Eliminates multi-isolate KV read-after-write races during rapid auth handshakes
+ * (`/api/auth/native/restart` -> `/saved-accounts` -> `/start` -> `/confirm-otp`).
+ */
+export async function readContainerCookieJarWithRequestMirror(
+  env: MuseEdgeEnv,
+  containerId: string,
+  request?: Request,
+  nowMs = Date.now()
+): Promise<{ jar: Record<string, string>; staleMirrorDetected: boolean }> {
+  const kvLoaded = await loadVersionedContainerCookieJar(env, containerId);
+  if (!request) {
+    return { jar: kvLoaded.jar, staleMirrorDetected: false };
+  }
+
+  const mirror = parseContainerJarMirrorFromRequest(request, containerId);
+  if (!mirror) {
+    return { jar: kvLoaded.jar, staleMirrorDetected: false };
+  }
+
+  if (kvLoaded.existsInKv || Object.keys(kvLoaded.jar).length > 0) {
+    if (mirror.updatedAt >= kvLoaded.updatedAt) {
+      return { jar: mirror.jar, staleMirrorDetected: false };
+    }
+    return { jar: kvLoaded.jar, staleMirrorDetected: false };
+  }
+
+  // KV has no entry yet: trust mirror if written within the eventual-consistency window (60s) or when KV is unbound
+  if (
+    !env.MUSEHUB_KV ||
+    (mirror.updatedAt > 0 &&
+      Math.abs(nowMs - mirror.updatedAt) <= MIRROR_KV_EVENTUAL_WINDOW_MS)
+  ) {
+    return { jar: mirror.jar, staleMirrorDetected: false };
+  }
+
+  // KV entry was explicitly deleted/expired more than 60s ago; expire stale browser mirror cookie
+  return { jar: {}, staleMirrorDetected: true };
+}
+
 export function applyUpstreamSetCookiesToJar(
   existingJar: Record<string, string>,
   setCookieHeaders: string[]
@@ -182,10 +455,13 @@ export function applyUpstreamSetCookiesToJar(
   if (!setCookieHeaders || setCookieHeaders.length === 0) {
     return { jar: existingJar, mutated: false };
   }
+  const normalizedHeaders = setCookieHeaders.flatMap((h) =>
+    splitFoldedSetCookieHeader(h)
+  );
   const nextJar: Record<string, string> = { ...existingJar };
   let mutated = false;
 
-  for (const rawHeader of setCookieHeaders) {
+  for (const rawHeader of normalizedHeaders) {
     const parts = rawHeader.split(";");
     const firstPair = parts[0]?.trim() ?? "";
     const eqIdx = firstPair.indexOf("=");
@@ -204,10 +480,13 @@ export function applyUpstreamSetCookiesToJar(
     }
 
     const lowerAttrs = rawHeader.toLowerCase();
+    const expiredByDate =
+      lowerAttrs.includes("expires=") && lowerAttrs.includes("1970");
     if (
       cookieVal === "" ||
       lowerAttrs.includes("max-age=0") ||
-      lowerAttrs.includes("max-age=-")
+      lowerAttrs.includes("max-age=-") ||
+      expiredByDate
     ) {
       if (Object.prototype.hasOwnProperty.call(nextJar, cookieName)) {
         delete nextJar[cookieName];
@@ -232,12 +511,153 @@ export function applyUpstreamSetCookiesToJar(
   return { jar: nextJar, mutated };
 }
 
-export function serializeCookieJarHeader(jar: Record<string, string>): string {
+export function serializeCookieJarHeader(
+  jar: Record<string, string>,
+  site: GatewaySite = "muse.ai"
+): string {
   const pairs: string[] = [];
   for (const [k, v] of Object.entries(jar)) {
-    if (k && v) pairs.push(`${k}=${v}`);
+    if (!k || !v) continue;
+    if (site === "api.muse.ai" && k.startsWith("hatch_native_auth_")) {
+      continue;
+    }
+    pairs.push(`${k}=${v}`);
   }
   return pairs.join("; ");
+}
+
+/**
+ * Synthesizes complete browser-authentic upstream headers (including Fetch Metadata
+ * `Sec-Fetch-*`, Client Hints `Sec-CH-*`, `Origin`, `Referer`, and Hatch CSRF headers)
+ * required by Meta Muse's Hatch Native Auth (`POST /api/auth/native/*`) and Next.js App Router.
+ */
+export function buildUpstreamGatewayHeaders(
+  request: Request,
+  site: GatewaySite,
+  subPath: string,
+  cleanPathAndSearch: string,
+  serializedCookies: string
+): Headers {
+  const canonicalPageOrigin =
+    site === "musechat.ai"
+      ? ALLOWED_GATEWAY_ORIGINS["musechat.ai"]
+      : ALLOWED_GATEWAY_ORIGINS["muse.ai"];
+
+  const method = request.method.toUpperCase();
+  const incomingAccept = request.headers.get("accept") || "";
+  const incomingMode = (request.headers.get("sec-fetch-mode") || "")
+    .trim()
+    .toLowerCase();
+  const incomingDest = (request.headers.get("sec-fetch-dest") || "")
+    .trim()
+    .toLowerCase();
+
+  const isApiOrRsc =
+    site === "api.muse.ai" ||
+    subPath.startsWith("/api/") ||
+    request.headers.has("rsc") ||
+    cleanPathAndSearch.includes("_rsc=");
+
+  const isDocumentNavigation =
+    (method === "GET" || method === "HEAD") &&
+    !isApiOrRsc &&
+    (incomingMode === "navigate" ||
+      incomingDest === "document" ||
+      incomingDest === "iframe" ||
+      incomingAccept.includes("text/html"));
+
+  const forwardHeaders = new Headers({
+    "User-Agent":
+      request.headers.get("user-agent") ||
+      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    Accept:
+      incomingAccept ||
+      (isApiOrRsc
+        ? "*/*"
+        : "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"),
+    "Accept-Language":
+      request.headers.get("accept-language") ||
+      "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7",
+    Referer: `${canonicalPageOrigin}/`,
+  });
+
+  if (site === "api.muse.ai") {
+    forwardHeaders.set("Origin", canonicalPageOrigin);
+    forwardHeaders.set("Sec-Fetch-Site", "same-site");
+    forwardHeaders.set("Sec-Fetch-Mode", "cors");
+    forwardHeaders.set("Sec-Fetch-Dest", "empty");
+  } else if (isDocumentNavigation) {
+    forwardHeaders.set("Sec-Fetch-Site", "same-origin");
+    forwardHeaders.set("Sec-Fetch-Mode", "navigate");
+    forwardHeaders.set("Sec-Fetch-Dest", "document");
+    if (request.headers.get("sec-fetch-user") === "?1") {
+      forwardHeaders.set("Sec-Fetch-User", "?1");
+    }
+  } else {
+    forwardHeaders.set("Sec-Fetch-Site", "same-origin");
+    forwardHeaders.set(
+      "Sec-Fetch-Mode",
+      incomingMode && incomingMode !== "navigate" ? incomingMode : "cors"
+    );
+    forwardHeaders.set(
+      "Sec-Fetch-Dest",
+      incomingDest &&
+        incomingDest !== "iframe" &&
+        incomingDest !== "document"
+        ? incomingDest
+        : "empty"
+    );
+    if (
+      (method !== "GET" && method !== "HEAD") ||
+      request.headers.has("origin")
+    ) {
+      forwardHeaders.set("Origin", canonicalPageOrigin);
+    }
+  }
+
+  const contentTypeReq = request.headers.get("content-type");
+  if (contentTypeReq) {
+    forwardHeaders.set("Content-Type", contentTypeReq);
+  }
+
+  request.headers.forEach((rawVal, rawKey) => {
+    const k = rawKey.toLowerCase();
+    if (
+      k === "rsc" ||
+      k === "authorization" ||
+      k === "cache-control" ||
+      k === "pragma" ||
+      k.startsWith("next-") ||
+      k.startsWith("sec-ch-") ||
+      (k.startsWith("x-") &&
+        !k.startsWith("x-forwarded-") &&
+        !k.startsWith("x-real-") &&
+        !k.startsWith("x-cloud-") &&
+        !k.startsWith("x-appengine-") &&
+        !(k === "x-requested-with" && rawVal === "MuseHub"))
+    ) {
+      forwardHeaders.set(rawKey, rawVal);
+    }
+  });
+
+  if (serializedCookies) {
+    forwardHeaders.set("Cookie", serializedCookies);
+  }
+
+  return forwardHeaders;
+}
+
+export function injectContainerShimIntoHtml(
+  rawHtml: string,
+  shim: string
+): string {
+  const sanitizedHtml = rawHtml.replace(
+    /<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy(?:-report-only)?["']?[^>]*>/gi,
+    ""
+  );
+  return /<head[^>]*>/i.test(sanitizedHtml)
+    ? sanitizedHtml.replace(/<head[^>]*>/i, (m) => `${m}${shim}`)
+    : `${shim}${sanitizedHtml}`;
 }
 
 export function escapeHtml(raw: string): string {
@@ -365,7 +785,7 @@ export function renderExternalSsoNoticeHtml(
 
 export function buildContainerHeadShim(
   containerId: string,
-  site: "muse.ai" | "musechat.ai",
+  site: GatewaySite,
   initialPathAndSearch: string
 ): string {
   const upstreamOrigin = ALLOWED_GATEWAY_ORIGINS[site];
@@ -381,6 +801,7 @@ export function buildContainerHeadShim(
 
   return `<script>(function(){
   var CFG = ${configJson};
+  try { window.__MUSEHUB_CONTAINER_ID__ = CFG.containerId; } catch (e) {}
   function installStorageSandbox(storagePropName) {
     try {
       var rawStorage = window[storagePropName];
@@ -462,26 +883,37 @@ export function buildContainerHeadShim(
     }
     return false;
   }
-  function appendSiteParam(gwUrl) {
-    if (CFG.site !== "musechat.ai") return gwUrl;
-    return gwUrl + (gwUrl.indexOf("?") >= 0 ? "&" : "?") + "__site=musechat.ai";
+  function appendSiteParam(gwUrl, targetSite) {
+    var s = targetSite || CFG.site;
+    if (s !== "musechat.ai" && s !== "api.muse.ai") return gwUrl;
+    return gwUrl + (gwUrl.indexOf("?") >= 0 ? "&" : "?") + "__site=" + encodeURIComponent(s);
   }
   function toGatewayUrl(raw) {
     if (!raw || typeof raw !== "string") return raw;
-    if (raw.indexOf("#") === 0 || raw.indexOf("data:") === 0 || raw.indexOf("blob:") === 0 || raw.indexOf("mailto:") === 0) return raw;
+    if (
+      raw.indexOf("#") === 0 ||
+      raw.indexOf("data:") === 0 ||
+      raw.indexOf("blob:") === 0 ||
+      raw.indexOf("mailto:") === 0 ||
+      raw.indexOf("javascript:") === 0
+    ) {
+      return raw;
+    }
     try {
       var u = new URL(raw, window.location.origin);
       var host = u.hostname.toLowerCase();
       if (u.origin === window.location.origin) {
         if (isPassthroughStatic(u.pathname)) return raw;
-        return appendSiteParam(CFG.gatewayPrefix + u.pathname + u.search) + u.hash;
+        return appendSiteParam(CFG.gatewayPrefix + u.pathname + u.search, CFG.site) + u.hash;
       }
       if (host === "muse.ai" || host === "www.muse.ai") {
         return "/muse-web/" + CFG.containerId + u.pathname + u.search + u.hash;
       }
+      if (host === "api.muse.ai") {
+        return appendSiteParam("/muse-web/" + CFG.containerId + u.pathname + u.search, "api.muse.ai") + u.hash;
+      }
       if (host === "musechat.ai" || host === "www.musechat.ai") {
-        var base = "/muse-web/" + CFG.containerId + u.pathname + u.search;
-        return base + (base.indexOf("?") >= 0 ? "&" : "?") + "__site=musechat.ai" + u.hash;
+        return appendSiteParam("/muse-web/" + CFG.containerId + u.pathname + u.search, "musechat.ai") + u.hash;
       }
     } catch (e) {}
     return raw;
@@ -494,6 +926,7 @@ export function buildContainerHeadShim(
         u.origin === window.location.origin ||
         host === "muse.ai" ||
         host === "www.muse.ai" ||
+        host === "api.muse.ai" ||
         host === "musechat.ai" ||
         host === "www.musechat.ai"
       ) {
@@ -545,10 +978,40 @@ export function buildContainerHeadShim(
   if (typeof origFetch === "function") {
     window.fetch = function(input, init) {
       if (typeof input === "string") {
-        input = toGatewayUrl(input);
-      } else if (typeof Request !== "undefined" && input instanceof Request) {
+        return origFetch.call(this, toGatewayUrl(input), init);
+      }
+      if (typeof URL !== "undefined" && input instanceof URL) {
+        return origFetch.call(this, toGatewayUrl(input.toString()), init);
+      }
+      if (typeof Request !== "undefined" && input instanceof Request) {
         var rewritten = toGatewayUrl(input.url);
-        if (rewritten !== input.url) input = new Request(rewritten, input);
+        if (rewritten !== input.url) {
+          var reqInit = {
+            method: input.method,
+            headers: input.headers,
+            credentials: input.credentials,
+            cache: input.cache,
+            redirect: input.redirect,
+            referrer: input.referrer,
+            referrerPolicy: input.referrerPolicy,
+            integrity: input.integrity,
+            keepalive: input.keepalive,
+            mode: input.mode === "navigate" ? "same-origin" : input.mode,
+            signal: input.signal
+          };
+          if (input.method !== "GET" && input.method !== "HEAD" && input.body !== null && typeof input.body !== "undefined") {
+            reqInit.body = input.body;
+            reqInit.duplex = "half";
+          }
+          if (init && typeof init === "object") {
+            for (var k in init) {
+              if (Object.prototype.hasOwnProperty.call(init, k)) {
+                reqInit[k] = init[k];
+              }
+            }
+          }
+          return origFetch.call(this, rewritten, reqInit);
+        }
       }
       return origFetch.call(this, input, init);
     };
@@ -557,14 +1020,21 @@ export function buildContainerHeadShim(
   var origXhrOpen = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function(method, url) {
     var args = Array.prototype.slice.call(arguments);
-    if (typeof url === "string") args[1] = toGatewayUrl(url);
+    if (typeof url === "string") {
+      args[1] = toGatewayUrl(url);
+    } else if (typeof URL !== "undefined" && url instanceof URL) {
+      args[1] = toGatewayUrl(url.toString());
+    }
     return origXhrOpen.apply(this, args);
   };
 
   if (navigator && typeof navigator.sendBeacon === "function") {
     var origBeacon = navigator.sendBeacon.bind(navigator);
     navigator.sendBeacon = function(url, data) {
-      return origBeacon(typeof url === "string" ? toGatewayUrl(url) : url, data);
+      var target = typeof url === "string"
+        ? toGatewayUrl(url)
+        : (typeof URL !== "undefined" && url instanceof URL ? toGatewayUrl(url.toString()) : url);
+      return origBeacon(target, data);
     };
   }
 
@@ -586,13 +1056,24 @@ export function buildContainerHeadShim(
     }
   });
 
-  document.addEventListener("submit", function(ev) {
-    var form = ev.target;
+  function rewriteFormAction(form) {
     if (!form || !form.getAttribute) return;
     var rawAction = form.getAttribute("action") || window.location.pathname;
     var dest = toNavigationUrl(rawAction);
     if (dest && dest !== rawAction) form.setAttribute("action", dest);
+  }
+
+  document.addEventListener("submit", function(ev) {
+    rewriteFormAction(ev.target);
   }, true);
+
+  if (typeof HTMLFormElement !== "undefined" && HTMLFormElement.prototype && typeof HTMLFormElement.prototype.submit === "function") {
+    var origFormSubmit = HTMLFormElement.prototype.submit;
+    HTMLFormElement.prototype.submit = function() {
+      try { rewriteFormAction(this); } catch (e) {}
+      return origFormSubmit.apply(this, arguments);
+    };
+  }
 
   window.addEventListener("message", function(ev) {
     if (ev.origin !== window.location.origin) return;
@@ -1035,11 +1516,9 @@ export async function handleMuseContainerGatewayEdge(
     );
   }
 
-  const site: "muse.ai" | "musechat.ai" =
-    reqUrl.searchParams.get("__site") === "musechat.ai"
-      ? "musechat.ai"
-      : "muse.ai";
-  const upstreamOrigin = ALLOWED_GATEWAY_ORIGINS[site];
+  const site: GatewaySite = parseGatewaySiteParam(
+    reqUrl.searchParams.get("__site")
+  );
 
   const cleanParams = new URLSearchParams(reqUrl.searchParams);
   cleanParams.delete("__site");
@@ -1054,68 +1533,33 @@ export async function handleMuseContainerGatewayEdge(
     });
   }
 
-  const forwardHeaders = new Headers({
-    "User-Agent":
-      request.headers.get("user-agent") ||
-      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-    Accept:
-      request.headers.get("accept") ||
-      "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language":
-      request.headers.get("accept-language") ||
-      "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7",
-    Referer: `${upstreamOrigin}/`,
-  });
-
-  if (request.method !== "GET" && request.method !== "HEAD") {
-    forwardHeaders.set("Origin", upstreamOrigin);
-  }
-
-  const contentTypeReq = request.headers.get("content-type");
-  if (contentTypeReq) {
-    forwardHeaders.set("Content-Type", contentTypeReq);
-  }
-
-  request.headers.forEach((rawVal, rawKey) => {
-    const k = rawKey.toLowerCase();
-    if (
-      k === "rsc" ||
-      k.startsWith("next-") ||
-      (k.startsWith("x-") &&
-        !k.startsWith("x-forwarded-") &&
-        !k.startsWith("x-real-") &&
-        !k.startsWith("x-cloud-") &&
-        !k.startsWith("x-appengine-"))
-    ) {
-      forwardHeaders.set(k, rawVal);
-    }
-  });
-
-  const existingJar = await loadContainerCookieJar(env, containerId);
-  const serializedCookies = serializeCookieJarHeader(existingJar);
-  if (serializedCookies) {
-    forwardHeaders.set("Cookie", serializedCookies);
-  }
+  const { jar: existingJar, staleMirrorDetected } =
+    await readContainerCookieJarWithRequestMirror(env, containerId, request);
+  const serializedCookies = serializeCookieJarHeader(existingJar, site);
+  const forwardHeaders = buildUpstreamGatewayHeaders(
+    request,
+    site,
+    subPath,
+    cleanPathAndSearch,
+    serializedCookies
+  );
 
   const hasBody = request.method !== "GET" && request.method !== "HEAD";
 
   try {
+    const bodyBuffer = hasBody ? await request.arrayBuffer() : undefined;
     const upstream = await fetch(safeTargetUrl, {
       method: request.method,
       headers: forwardHeaders,
-      body: hasBody ? request.body : undefined,
+      body: hasBody && bodyBuffer ? bodyBuffer : undefined,
       redirect: "manual",
     });
 
-    const setCookies =
-      typeof (upstream.headers as Headers & { getSetCookie?: () => string[] })
-        .getSetCookie === "function"
-        ? (
-            upstream.headers as Headers & { getSetCookie: () => string[] }
-          ).getSetCookie()
-        : upstream.headers.get("set-cookie")
-          ? [upstream.headers.get("set-cookie") as string]
-          : [];
+    const setCookies = extractSetCookieHeaders(upstream.headers);
+
+    let mirrorSetCookieHeader: string | null = staleMirrorDetected
+      ? buildClearContainerJarMirrorCookieHeader(request, containerId)
+      : null;
 
     if (setCookies.length > 0) {
       const { jar: updatedJar, mutated } = applyUpstreamSetCookiesToJar(
@@ -1123,14 +1567,25 @@ export async function handleMuseContainerGatewayEdge(
         setCookies
       );
       if (mutated) {
-        const savePromise = saveContainerCookieJar(env, containerId, updatedJar);
-        if (typeof ctx.waitUntil === "function") {
-          ctx.waitUntil(savePromise);
-        } else {
-          await savePromise;
-        }
+        const savedAt = await saveContainerCookieJar(
+          env,
+          containerId,
+          updatedJar
+        );
+        mirrorSetCookieHeader = buildContainerJarMirrorCookieHeader(
+          request,
+          containerId,
+          updatedJar,
+          savedAt
+        );
       }
     }
+
+    const attachMirrorCookie = (hdrs: Headers) => {
+      if (mirrorSetCookieHeader) {
+        hdrs.append("Set-Cookie", mirrorSetCookieHeader);
+      }
+    };
 
     if (
       upstream.status === 301 ||
@@ -1144,30 +1599,50 @@ export async function handleMuseContainerGatewayEdge(
         try {
           const resolvedLoc = new URL(loc, safeTargetUrl);
           const locHost = resolvedLoc.hostname.toLowerCase();
+          const redirectHeaders = new Headers();
+          attachMirrorCookie(redirectHeaders);
+
           if (locHost === "muse.ai" || locHost === "www.muse.ai") {
+            redirectHeaders.set(
+              "Location",
+              `/muse-web/${containerId}${resolvedLoc.pathname}${resolvedLoc.search}`
+            );
             return new Response(null, {
               status: upstream.status,
-              headers: {
-                Location: `/muse-web/${containerId}${resolvedLoc.pathname}${resolvedLoc.search}`,
-              },
+              headers: redirectHeaders,
+            });
+          }
+          if (locHost === "api.muse.ai") {
+            const sep = resolvedLoc.search ? "&" : "?";
+            redirectHeaders.set(
+              "Location",
+              `/muse-web/${containerId}${resolvedLoc.pathname}${resolvedLoc.search}${sep}__site=api.muse.ai`
+            );
+            return new Response(null, {
+              status: upstream.status,
+              headers: redirectHeaders,
             });
           }
           if (locHost === "musechat.ai" || locHost === "www.musechat.ai") {
             const sep = resolvedLoc.search ? "&" : "?";
+            redirectHeaders.set(
+              "Location",
+              `/muse-web/${containerId}${resolvedLoc.pathname}${resolvedLoc.search}${sep}__site=musechat.ai`
+            );
             return new Response(null, {
               status: upstream.status,
-              headers: {
-                Location: `/muse-web/${containerId}${resolvedLoc.pathname}${resolvedLoc.search}${sep}__site=musechat.ai`,
-              },
+              headers: redirectHeaders,
             });
           }
+          redirectHeaders.set(
+            "Location",
+            `/muse-web/${containerId}/__external-sso?provider=${encodeURIComponent(
+              locHost
+            )}&target=${encodeURIComponent(resolvedLoc.toString())}`
+          );
           return new Response(null, {
             status: 302,
-            headers: {
-              Location: `/muse-web/${containerId}/__external-sso?provider=${encodeURIComponent(
-                locHost
-              )}&target=${encodeURIComponent(resolvedLoc.toString())}`,
-            },
+            headers: redirectHeaders,
           });
         } catch {
           // Fall through if Location header is malformed
@@ -1181,6 +1656,7 @@ export async function handleMuseContainerGatewayEdge(
         outHeaders.set(key, val);
       }
     });
+    attachMirrorCookie(outHeaders);
 
     if (request.method === "HEAD") {
       return new Response(null, { status: upstream.status, headers: outHeaders });
@@ -1197,9 +1673,7 @@ export async function handleMuseContainerGatewayEdge(
         site,
         cleanPathAndSearch
       );
-      const injectedHtml = /<head[^>]*>/i.test(rawHtml)
-        ? rawHtml.replace(/<head[^>]*>/i, (m) => `${m}${shim}`)
-        : `${shim}${rawHtml}`;
+      const injectedHtml = injectContainerShimIntoHtml(rawHtml, shim);
 
       outHeaders.set("Content-Type", "text/html; charset=utf-8");
       return new Response(injectedHtml, {
@@ -1213,6 +1687,12 @@ export async function handleMuseContainerGatewayEdge(
       headers: outHeaders,
     });
   } catch {
+    if (subPath.startsWith("/api/") || site === "api.muse.ai") {
+      return jsonResponse(
+        { error: "Upstream Muse gateway request failed.", site },
+        502
+      );
+    }
     return new Response(
       `<!doctype html><html lang="id"><body style="font-family:sans-serif;padding:24px;color:#334155"><h3>Gagal memuat halaman ${escapeHtml(
         site

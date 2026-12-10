@@ -13,6 +13,7 @@ import {
   isValidContainerId,
   navigateBrowserTab,
   openOrFocusBrowserTab,
+  parseGatewaySiteParam,
   rebalanceActiveTabs,
   reloadBrowserTab,
   resolveSafeGatewayTarget,
@@ -21,7 +22,7 @@ import {
   wakeAndFocusBrowserTab,
 } from "./museBrowserLogic";
 
-test("sanitizeBrowserUrl routes muse.ai and musechat.ai through isolated gateway", () => {
+test("sanitizeBrowserUrl routes muse.ai, api.muse.ai, and musechat.ai through isolated gateway", () => {
   const official = sanitizeBrowserUrl("https://muse.ai/");
   assert.equal(official.valid, true);
   assert.equal(official.gatewaySite, "muse.ai");
@@ -36,12 +37,29 @@ test("sanitizeBrowserUrl routes muse.ai and musechat.ai through isolated gateway
     buildIframeSrcForTab("CTR-02", subPage.url),
     "/muse-web/CTR-02/pricing?plan=pro"
   );
+
+  const apiDomain = sanitizeBrowserUrl(
+    "https://api.muse.ai/patrique/pages/landing/images?locale=en"
+  );
+  assert.equal(apiDomain.valid, true);
+  assert.equal(apiDomain.gatewaySite, "api.muse.ai");
+  assert.equal(
+    buildIframeSrcForTab("CTR-02", apiDomain.url),
+    "/muse-web/CTR-02/patrique/pages/landing/images?locale=en&__site=api.muse.ai"
+  );
+  assert.equal(parseGatewaySiteParam("api.muse.ai"), "api.muse.ai");
+  assert.equal(parseGatewaySiteParam("musechat.ai"), "musechat.ai");
+  assert.equal(parseGatewaySiteParam(null), "muse.ai");
 });
 
 test("resolveSafeGatewayTarget blocks protocol-relative, backslash, and origin escape attacks", () => {
   assert.equal(
     resolveSafeGatewayTarget("muse.ai", "/_next/static/chunk.js"),
     "https://muse.ai/_next/static/chunk.js"
+  );
+  assert.equal(
+    resolveSafeGatewayTarget("api.muse.ai", "/patrique/pages/landing/images"),
+    "https://api.muse.ai/patrique/pages/landing/images"
   );
   assert.equal(resolveSafeGatewayTarget("muse.ai", "//evil.com/pwn"), null);
   assert.equal(resolveSafeGatewayTarget("muse.ai", "/\\evil.com/pwn"), null);

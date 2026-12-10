@@ -5,8 +5,9 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import {
-  ALLOWED_GATEWAY_ORIGINS,
+  type GatewaySite,
   isValidContainerId,
+  parseGatewaySiteParam,
   resolveSafeGatewayTarget,
 } from "./src/utils/museBrowserLogic";
 import {
@@ -21,10 +22,13 @@ import {
   MAX_PERSONA_CHARS,
   MAX_PROMPT_CHARS,
   buildContainerHeadShim,
+  buildUpstreamGatewayHeaders,
   checkAiRateLimit,
   escapeHtml,
   estimateTokenCount,
+  extractSetCookieHeaders,
   generateGeminiContentEdge,
+  injectContainerShimIntoHtml,
   mapApiError,
   renderExternalSsoNoticeHtml,
 } from "./src/edge/museEdgeCore";
@@ -195,7 +199,14 @@ function storeUpstreamCookies(
     }
 
     const lowerAttrs = rawHeader.toLowerCase();
-    if (cookieVal === "" || lowerAttrs.includes("max-age=0")) {
+    const expiredByDate =
+      lowerAttrs.includes("expires=") && lowerAttrs.includes("1970");
+    if (
+      cookieVal === "" ||
+      lowerAttrs.includes("max-age=0") ||
+      lowerAttrs.includes("max-age=-") ||
+      expiredByDate
+    ) {
       if (jar.delete(cookieName)) {
         mutated = true;
       }
@@ -220,11 +231,17 @@ function storeUpstreamCookies(
   }
 }
 
-function serializeContainerCookies(containerId: string): string {
+function serializeContainerCookies(
+  containerId: string,
+  site: GatewaySite = "muse.ai"
+): string {
   const jar = containerCookieStore.get(containerId);
   if (!jar || jar.size === 0) return "";
   const pairs: string[] = [];
   for (const [k, v] of jar.entries()) {
+    if (site === "api.muse.ai" && k.startsWith("hatch_native_auth_")) {
+      continue;
+    }
     pairs.push(`${k}=${v}`);
   }
   return pairs.join("; ");
@@ -338,15 +355,12 @@ async function startServer() {
         return;
       }
 
-      const site: "muse.ai" | "musechat.ai" =
-        req.query.__site === "musechat.ai" ? "musechat.ai" : "muse.ai";
-      const upstreamOrigin = ALLOWED_GATEWAY_ORIGINS[site];
+      const site: GatewaySite = parseGatewaySiteParam(req.query.__site);
 
       const parsedLocal = new URL(req.url || "/", "http://localhost");
       parsedLocal.searchParams.delete("__site");
-      const cleanPathAndSearch = `${parsedLocal.pathname || "/"}${
-        parsedLocal.search || ""
-      }`;
+      const subPath = parsedLocal.pathname || "/";
+      const cleanPathAndSearch = `${subPath}${parsedLocal.search || ""}`;
 
       const safeTargetUrl = resolveSafeGatewayTarget(site, cleanPathAndSearch);
       if (!safeTargetUrl) {
@@ -357,47 +371,28 @@ async function startServer() {
         return;
       }
 
-      const forwardHeaders: Record<string, string> = {
-        "User-Agent":
-          req.get("user-agent") ||
-          "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        Accept:
-          req.get("accept") ||
-          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language":
-          req.get("accept-language") || "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7",
-        Referer: `${upstreamOrigin}/`,
-      };
-
-      if (req.method !== "GET" && req.method !== "HEAD") {
-        forwardHeaders["Origin"] = upstreamOrigin;
-      }
-
-      const contentTypeReq = req.get("content-type");
-      if (contentTypeReq) {
-        forwardHeaders["Content-Type"] = contentTypeReq;
-      }
-
+      const syntheticHeaders = new Headers();
       for (const [rawKey, rawVal] of Object.entries(req.headers)) {
-        if (typeof rawVal !== "string") continue;
-        const k = rawKey.toLowerCase();
-        if (
-          k === "rsc" ||
-          k.startsWith("next-") ||
-          (k.startsWith("x-") &&
-            !k.startsWith("x-forwarded-") &&
-            !k.startsWith("x-real-") &&
-            !k.startsWith("x-cloud-") &&
-            !k.startsWith("x-appengine-"))
-        ) {
-          forwardHeaders[k] = rawVal;
+        if (typeof rawVal === "string") {
+          syntheticHeaders.set(rawKey, rawVal);
         }
       }
+      const syntheticReq = new Request(
+        `http://localhost/muse-web/${containerId}${cleanPathAndSearch}`,
+        {
+          method: req.method,
+          headers: syntheticHeaders,
+        }
+      );
 
-      const serializedCookies = serializeContainerCookies(containerId);
-      if (serializedCookies) {
-        forwardHeaders["Cookie"] = serializedCookies;
-      }
+      const serializedCookies = serializeContainerCookies(containerId, site);
+      const forwardHeaders = buildUpstreamGatewayHeaders(
+        syntheticReq,
+        site,
+        subPath,
+        cleanPathAndSearch,
+        serializedCookies
+      );
 
       const hasBody =
         req.method !== "GET" &&
@@ -417,10 +412,7 @@ async function startServer() {
           signal: controller.signal,
         });
 
-        const setCookies =
-          typeof upstream.headers.getSetCookie === "function"
-            ? upstream.headers.getSetCookie()
-            : [];
+        const setCookies = extractSetCookieHeaders(upstream.headers);
         storeUpstreamCookies(containerId, setCookies);
 
         if (
@@ -439,6 +431,14 @@ async function startServer() {
                 res.redirect(
                   upstream.status,
                   `/muse-web/${containerId}${resolvedLoc.pathname}${resolvedLoc.search}`
+                );
+                return;
+              }
+              if (locHost === "api.muse.ai") {
+                const sep = resolvedLoc.search ? "&" : "?";
+                res.redirect(
+                  upstream.status,
+                  `/muse-web/${containerId}${resolvedLoc.pathname}${resolvedLoc.search}${sep}__site=api.muse.ai`
                 );
                 return;
               }
@@ -486,9 +486,7 @@ async function startServer() {
             site,
             cleanPathAndSearch
           );
-          const injectedHtml = /<head[^>]*>/i.test(rawHtml)
-            ? rawHtml.replace(/<head[^>]*>/i, (match) => `${match}${shim}`)
-            : `${shim}${rawHtml}`;
+          const injectedHtml = injectContainerShimIntoHtml(rawHtml, shim);
 
           res.type("text/html; charset=utf-8").send(injectedHtml);
           return;
@@ -514,7 +512,7 @@ async function startServer() {
   app.use(express.json({ limit: "1mb" }));
 
   app.get("/api/health", (_req: Request, res: Response) => {
-    res.json({ ok: true, runtime: "node-express-local" });
+    res.json({ ok: true, version: "5.3.1", runtime: "node-express-local" });
   });
 
   app.get("/api/muse/container-info", (req: Request, res: Response) => {

@@ -1,6 +1,7 @@
 import { isValidContainerId } from "../../../src/utils/museBrowserLogic";
 import {
   type EdgeExecutionContext,
+  buildClearContainerJarMirrorCookieHeader,
   clearContainerCookieJar,
   jsonResponse,
 } from "../../../src/edge/museEdgeCore";
@@ -27,5 +28,14 @@ export async function onRequestPost(ctx: EdgeExecutionContext): Promise<Response
     return jsonResponse({ error: "ID kontainer tidak valid." }, 400);
   }
   await clearContainerCookieJar(ctx.env, containerId);
-  return jsonResponse({ ok: true, containerId, cookieCount: 0 });
+  return jsonResponse(
+    { ok: true, containerId, cookieCount: 0 },
+    200,
+    {
+      "Set-Cookie": buildClearContainerJarMirrorCookieHeader(
+        ctx.request,
+        containerId
+      ),
+    }
+  );
 }
