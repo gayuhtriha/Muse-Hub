@@ -20,11 +20,11 @@ html.theme-dark {
   --lg-canvas-bg: #07090f;
   --lg-ink-primary: #f5f7fa;
   --lg-ink-secondary: #9aa4b8;
-  --lg-surface-glass: rgba(20, 24, 35, 0.62);
-  --lg-surface-glass-strong: rgba(24, 29, 42, 0.78);
-  --lg-surface-sidebar: rgba(16, 20, 30, 0.68);
-  --lg-surface-topbar: rgba(18, 22, 33, 0.66);
-  --lg-surface-well: rgba(9, 12, 19, 0.62);
+  --lg-surface-glass: rgba(20, 24, 35, 0.72);
+  --lg-surface-glass-strong: rgba(24, 29, 42, 0.84);
+  --lg-surface-sidebar: rgba(16, 20, 30, 0.74);
+  --lg-surface-topbar: rgba(18, 22, 33, 0.74);
+  --lg-surface-well: rgba(9, 12, 19, 0.68);
   --lg-surface-pill: rgba(255, 255, 255, 0.085);
   --lg-surface-pill-active: rgba(255, 255, 255, 0.145);
   --lg-border-hairline: rgba(255, 255, 255, 0.11);
@@ -52,13 +52,13 @@ html.theme-light {
   --lg-canvas-bg: #edf1f7;
   --lg-ink-primary: #141824;
   --lg-ink-secondary: #536178;
-  --lg-surface-glass: rgba(255, 255, 255, 0.68);
-  --lg-surface-glass-strong: rgba(255, 255, 255, 0.84);
-  --lg-surface-sidebar: rgba(255, 255, 255, 0.66);
-  --lg-surface-topbar: rgba(255, 255, 255, 0.7);
-  --lg-surface-well: rgba(237, 242, 249, 0.78);
+  --lg-surface-glass: rgba(255, 255, 255, 0.78);
+  --lg-surface-glass-strong: rgba(255, 255, 255, 0.9);
+  --lg-surface-sidebar: rgba(255, 255, 255, 0.76);
+  --lg-surface-topbar: rgba(255, 255, 255, 0.8);
+  --lg-surface-well: rgba(237, 242, 249, 0.86);
   --lg-surface-pill: rgba(15, 23, 42, 0.055);
-  --lg-surface-pill-active: rgba(255, 255, 255, 0.94);
+  --lg-surface-pill-active: rgba(255, 255, 255, 0.96);
   --lg-border-hairline: rgba(15, 23, 42, 0.085);
   --lg-border-strong: rgba(15, 23, 42, 0.14);
   --lg-specular-top: rgba(255, 255, 255, 0.95);
@@ -146,7 +146,6 @@ html.theme-light {
     letter-spacing: -0.022em;
   }
 
-  /* Minimal Apple Scrollbars */
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--lg-scrollbar-thumb) transparent;
@@ -177,6 +176,7 @@ html.theme-light {
   z-index: 0;
   pointer-events: none;
   overflow: hidden;
+  contain: strict;
   background:
     radial-gradient(
       68rem 44rem at 8% -6%,
@@ -202,8 +202,8 @@ html.theme-light {
 
 .liquid-glass-sidebar {
   background: var(--lg-surface-sidebar);
-  -webkit-backdrop-filter: blur(34px) saturate(195%);
-  backdrop-filter: blur(34px) saturate(195%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  backdrop-filter: blur(24px) saturate(180%);
   border: 1px solid var(--lg-border-hairline);
   box-shadow:
     inset 0 1px 0 0 var(--lg-specular-top),
@@ -213,8 +213,8 @@ html.theme-light {
 
 .liquid-glass-topbar {
   background: var(--lg-surface-topbar);
-  -webkit-backdrop-filter: blur(30px) saturate(195%);
-  backdrop-filter: blur(30px) saturate(195%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(180%);
   border: 1px solid var(--lg-border-hairline);
   box-shadow:
     inset 0 1px 0 0 var(--lg-specular-top),
@@ -223,8 +223,8 @@ html.theme-light {
 
 .liquid-glass-panel {
   background: var(--lg-surface-glass);
-  -webkit-backdrop-filter: blur(28px) saturate(190%);
-  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(20px) saturate(175%);
+  backdrop-filter: blur(20px) saturate(175%);
   border: 1px solid var(--lg-border-hairline);
   box-shadow:
     inset 0 1px 0 0 var(--lg-specular-top),
@@ -232,10 +232,23 @@ html.theme-light {
     var(--lg-shadow-card);
 }
 
+/* Never run continuous GPU backdrop-filter blur passes over sections hosting live 60fps browser iframes */
+.liquid-glass-panel:has(iframe),
+main section:has(iframe) {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  background: var(--lg-surface-glass-strong);
+}
+
+main iframe {
+  contain: strict;
+  isolation: isolate;
+}
+
 .liquid-glass-modal {
   background: var(--lg-surface-glass-strong);
-  -webkit-backdrop-filter: blur(38px) saturate(200%);
-  backdrop-filter: blur(38px) saturate(200%);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
+  backdrop-filter: blur(28px) saturate(190%);
   border: 1px solid var(--lg-border-strong);
   box-shadow:
     inset 0 1px 0 0 var(--lg-specular-top),
@@ -244,8 +257,8 @@ html.theme-light {
 
 .liquid-modal-backdrop {
   background: var(--lg-backdrop-scrim);
-  -webkit-backdrop-filter: blur(14px) saturate(140%);
-  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(10px) saturate(130%);
+  backdrop-filter: blur(10px) saturate(130%);
 }
 
 /* Apple Segmented Control Track & Active Raised Liquid Glass Pill */
@@ -281,11 +294,9 @@ html.theme-light {
   transform: scale(0.98);
 }
 
-/* Apple Translucent Glass Pill Button */
+/* Apple Translucent Glass Pill Button — zero nested backdrop-filter inside parent glass bars */
 .liquid-btn-glass {
   background: var(--lg-surface-pill);
-  -webkit-backdrop-filter: blur(18px) saturate(180%);
-  backdrop-filter: blur(18px) saturate(180%);
   color: var(--lg-ink-primary);
   border: 1px solid var(--lg-border-hairline);
   box-shadow: inset 0 1px 0 0 var(--lg-specular-top);
@@ -322,16 +333,16 @@ html.theme-light {
 }
 
 /* ==========================================================================
-   UNIVERSAL LIQUID GLASS PROMOTION FOR ALL WORKSPACE CARDS, INPUTS & MODALS
+   UNIVERSAL LIQUID GLASS PROMOTION FOR WORKSPACE CARDS (EXCLUDING LIVE IFRAMES)
    ========================================================================== */
 
-main section[class*="rounded-xl"],
-main section[class*="rounded-2xl"],
+main section[class*="rounded-xl"]:not(:has(iframe)),
+main section[class*="rounded-2xl"]:not(:has(iframe)),
 main article[class*="rounded-xl"],
 main article[class*="rounded-2xl"] {
   background: var(--lg-surface-glass);
-  -webkit-backdrop-filter: blur(26px) saturate(185%);
-  backdrop-filter: blur(26px) saturate(185%);
+  -webkit-backdrop-filter: blur(20px) saturate(175%);
+  backdrop-filter: blur(20px) saturate(175%);
   border-color: var(--lg-border-hairline);
   border-radius: 1.25rem;
   box-shadow:
@@ -340,12 +351,24 @@ main article[class*="rounded-2xl"] {
   transition: border-color 200ms ease, box-shadow 220ms ease;
 }
 
+@media (max-width: 768px) {
+  .liquid-glass-sidebar,
+  .liquid-glass-topbar,
+  .liquid-glass-panel,
+  main section[class*="rounded-xl"]:not(:has(iframe)),
+  main section[class*="rounded-2xl"]:not(:has(iframe)),
+  main article[class*="rounded-xl"],
+  main article[class*="rounded-2xl"] {
+    -webkit-backdrop-filter: blur(14px) saturate(155%);
+    backdrop-filter: blur(14px) saturate(155%);
+  }
+}
+
 main article[class*="rounded-xl"]:hover,
 main article[class*="rounded-2xl"]:hover {
   border-color: var(--lg-border-strong);
 }
 
-/* Crisp Tactile Apple Form Controls Across All Views */
 input:not([type="checkbox"]):not([type="radio"]):not([class*="bg-transparent"]),
 textarea:not([class*="bg-transparent"]),
 select:not([class*="bg-transparent"]) {
@@ -416,7 +439,6 @@ html.theme-dark select option {
   color: #f5f7fa;
 }
 
-/* Keep secondary button hover ink dark in Light Mode while preserving white ink on solid primary buttons */
 html.theme-light
   .hover\:text-white:hover:not([class*="bg-indigo-600"]):not(
     [class*="bg-emerald-600"]
@@ -426,7 +448,6 @@ html.theme-light
   color: #0f172a;
 }
 
-/* Luminous Glass Treatment on Primary Indigo CTA Buttons Across All Views */
 button[class*="bg-indigo-600"] {
   background-image: var(--lg-accent-gradient);
   box-shadow: var(--lg-accent-shadow);

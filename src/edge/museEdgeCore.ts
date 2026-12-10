@@ -51,10 +51,32 @@ export interface HistoryTurn {
   content: string;
 }
 
+interface CfHtmlRewriterElement {
+  getAttribute(name: string): string | null;
+  prepend(content: string, options?: { html?: boolean }): void;
+  remove(): void;
+}
+
+interface CfHtmlRewriter {
+  on(
+    selector: string,
+    handlers: { element?: (el: CfHtmlRewriterElement) => void }
+  ): CfHtmlRewriter;
+  transform(response: Response): Response;
+}
+
+interface CfCacheStorage {
+  default?: {
+    match(request: Request): Promise<Response | undefined>;
+    put(request: Request, response: Response): Promise<void>;
+  };
+}
+
 export const MAX_CONTAINERS = 50;
 export const MAX_COOKIES_PER_CONTAINER = 80;
 export const MAX_COOKIE_VALUE_LEN = 4096;
 export const COOKIE_KV_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
+export const COOKIE_L1_CACHE_TTL_MS = 25_000;
 export const MIRROR_COOKIE_MAX_CHARS = 3400;
 export const MIRROR_KV_EVENTUAL_WINDOW_MS = 60_000;
 export const MAX_PROMPT_CHARS = 6000;
@@ -84,10 +106,28 @@ export const BLOCKED_RESPONSE_HEADERS = new Set([
 interface VersionedCookieJarEntry {
   jar: Record<string, string>;
   updatedAt: number;
+  existsInKv?: boolean;
+  cachedUntil?: number;
 }
 
 const memoryCookieFallback = new Map<string, VersionedCookieJarEntry>();
+const kvCookieL1Cache = new WeakMap<
+  object,
+  Map<string, VersionedCookieJarEntry>
+>();
 const aiRateWindowByClient = new Map<string, number[]>();
+
+function getKvScopedL1Map(
+  kv: MuseKvNamespace
+): Map<string, VersionedCookieJarEntry> {
+  const obj = kv as unknown as object;
+  let m = kvCookieL1Cache.get(obj);
+  if (!m) {
+    m = new Map<string, VersionedCookieJarEntry>();
+    kvCookieL1Cache.set(obj, m);
+  }
+  return m;
+}
 
 function cookieKvKey(containerId: string): string {
   return `cookies:${containerId}`;
@@ -209,46 +249,60 @@ async function loadVersionedContainerCookieJar(
   if (!isValidContainerId(containerId)) {
     return { jar: {}, updatedAt: 0, existsInKv: false };
   }
-  const mem = memoryCookieFallback.get(containerId);
   if (env.MUSEHUB_KV) {
+    const now = Date.now();
+    const l1Map = getKvScopedL1Map(env.MUSEHUB_KV);
+    const l1Entry = l1Map.get(containerId);
+    if (l1Entry && l1Entry.cachedUntil && l1Entry.cachedUntil > now) {
+      return {
+        jar: { ...l1Entry.jar },
+        updatedAt: l1Entry.updatedAt,
+        existsInKv: Boolean(l1Entry.existsInKv),
+      };
+    }
+
     try {
       const raw = await env.MUSEHUB_KV.get(cookieKvKey(containerId));
       if (raw) {
         const kvEntry = parseStoredKvCookieRecord(raw);
         if (
-          mem &&
-          mem.updatedAt > kvEntry.updatedAt &&
-          Date.now() - mem.updatedAt <= MIRROR_KV_EVENTUAL_WINDOW_MS
+          l1Entry &&
+          l1Entry.updatedAt > kvEntry.updatedAt &&
+          now - l1Entry.updatedAt <= MIRROR_KV_EVENTUAL_WINDOW_MS
         ) {
+          l1Entry.cachedUntil = now + COOKIE_L1_CACHE_TTL_MS;
           return {
-            jar: { ...mem.jar },
-            updatedAt: mem.updatedAt,
+            jar: { ...l1Entry.jar },
+            updatedAt: l1Entry.updatedAt,
             existsInKv: true,
           };
         }
-        memoryCookieFallback.set(containerId, kvEntry);
+        const stored: VersionedCookieJarEntry = {
+          jar: kvEntry.jar,
+          updatedAt: kvEntry.updatedAt,
+          existsInKv: true,
+          cachedUntil: now + COOKIE_L1_CACHE_TTL_MS,
+        };
+        l1Map.set(containerId, stored);
+        memoryCookieFallback.set(containerId, stored);
         return {
           jar: { ...kvEntry.jar },
           updatedAt: kvEntry.updatedAt,
           existsInKv: true,
         };
       }
-      if (
-        mem &&
-        Object.keys(mem.jar).length > 0 &&
-        Date.now() - mem.updatedAt <= 5_000
-      ) {
-        return {
-          jar: { ...mem.jar },
-          updatedAt: mem.updatedAt,
-          existsInKv: false,
-        };
-      }
+      l1Map.set(containerId, {
+        jar: {},
+        updatedAt: 0,
+        existsInKv: false,
+        cachedUntil: now + 5_000,
+      });
       return { jar: {}, updatedAt: 0, existsInKv: false };
     } catch {
       // Fall back to isolate memory store
     }
   }
+  const mem = memoryCookieFallback.get(containerId);
   if (mem) {
     return {
       jar: { ...mem.jar },
@@ -280,6 +334,7 @@ export async function saveContainerCookieJar(
   if (entries.length === 0) {
     memoryCookieFallback.delete(containerId);
     if (env.MUSEHUB_KV) {
+      getKvScopedL1Map(env.MUSEHUB_KV).delete(containerId);
       await env.MUSEHUB_KV.delete(cookieKvKey(containerId)).catch(() => {});
     }
     return nowMs;
@@ -295,10 +350,13 @@ export async function saveContainerCookieJar(
   const entry: VersionedCookieJarEntry = {
     jar: clean,
     updatedAt: nowMs,
+    existsInKv: Boolean(env.MUSEHUB_KV),
+    cachedUntil: nowMs + COOKIE_L1_CACHE_TTL_MS,
   };
   memoryCookieFallback.set(containerId, entry);
 
   if (env.MUSEHUB_KV) {
+    getKvScopedL1Map(env.MUSEHUB_KV).set(containerId, entry);
     await env.MUSEHUB_KV.put(
       cookieKvKey(containerId),
       JSON.stringify({
@@ -319,6 +377,7 @@ export async function clearContainerCookieJar(
   if (!isValidContainerId(containerId)) return;
   memoryCookieFallback.delete(containerId);
   if (env.MUSEHUB_KV) {
+    getKvScopedL1Map(env.MUSEHUB_KV).delete(containerId);
     await env.MUSEHUB_KV.delete(cookieKvKey(containerId)).catch(() => {});
   }
 }
@@ -523,7 +582,10 @@ export function serializeCookieJarHeader(
     if (!k || !v) continue;
     if (nsPrefix === "") {
       if (k.startsWith("@")) continue;
-      if (isSubdomainOfMuse && k.startsWith("hatch_native_auth_")) {
+      if (
+        isSubdomainOfMuse &&
+        (k.startsWith("hatch_native_auth_") || k.startsWith("__Host-"))
+      ) {
         continue;
       }
       pairs.push(`${k}=${v}`);
@@ -681,6 +743,8 @@ export function buildUpstreamGatewayHeaders(
       k === "authorization" ||
       k === "cache-control" ||
       k === "pragma" ||
+      k === "if-none-match" ||
+      k === "if-modified-since" ||
       k.startsWith("next-") ||
       k.startsWith("sec-ch-") ||
       (k.startsWith("x-") &&
@@ -690,7 +754,12 @@ export function buildUpstreamGatewayHeaders(
         !k.startsWith("x-appengine-") &&
         !(k === "x-requested-with" && rawVal === "MuseHub"))
     ) {
-      forwardHeaders.set(rawKey, rawVal);
+      if (k === "next-url" && rawVal.startsWith("/muse-web/")) {
+        const stripped = rawVal.replace(/^\/muse-web\/[^/]+/, "") || "/";
+        forwardHeaders.set(rawKey, stripped);
+      } else {
+        forwardHeaders.set(rawKey, rawVal);
+      }
     }
   });
 
@@ -932,7 +1001,6 @@ export function buildContainerHeadShim(
   installStorageSandbox("localStorage");
   installStorageSandbox("sessionStorage");
   try {
-    // Mark optional external meta.com store cookie sync as completed so post-OTP login navigates directly to muse.ai workspace
     window.sessionStorage.setItem("auth_meta_session_bootstrap_attempted", "1");
   } catch (e) {}
 
@@ -1068,11 +1136,12 @@ export function buildContainerHeadShim(
   var origFetch = window.fetch;
   if (typeof origFetch === "function") {
     window.fetch = function(input, init) {
+      var self = this;
       if (typeof input === "string") {
-        return origFetch.call(this, toGatewayUrl(input), init);
+        return origFetch.call(self, toGatewayUrl(input), init);
       }
       if (typeof URL !== "undefined" && input instanceof URL) {
-        return origFetch.call(this, toGatewayUrl(input.toString()), init);
+        return origFetch.call(self, toGatewayUrl(input.toString()), init);
       }
       if (typeof Request !== "undefined" && input instanceof Request) {
         var rewritten = toGatewayUrl(input.url);
@@ -1090,21 +1159,32 @@ export function buildContainerHeadShim(
             mode: input.mode === "navigate" ? "same-origin" : input.mode,
             signal: input.signal
           };
-          if (input.method !== "GET" && input.method !== "HEAD" && input.body !== null && typeof input.body !== "undefined") {
-            reqInit.body = input.body;
-            reqInit.duplex = "half";
-          }
-          if (init && typeof init === "object") {
+          var hasOverrides = init && typeof init === "object";
+          if (hasOverrides) {
             for (var k in init) {
               if (Object.prototype.hasOwnProperty.call(init, k)) {
                 reqInit[k] = init[k];
               }
             }
           }
-          return origFetch.call(this, rewritten, reqInit);
+          if (
+            (!hasOverrides || typeof init.body === "undefined") &&
+            input.method !== "GET" &&
+            input.method !== "HEAD" &&
+            !input.bodyUsed &&
+            typeof input.arrayBuffer === "function"
+          ) {
+            return input.clone().arrayBuffer().then(function(buf) {
+              if (buf && buf.byteLength > 0) {
+                reqInit.body = buf;
+              }
+              return origFetch.call(self, rewritten, reqInit);
+            });
+          }
+          return origFetch.call(self, rewritten, reqInit);
         }
       }
-      return origFetch.call(this, input, init);
+      return origFetch.call(self, input, init);
     };
   }
 
@@ -1118,6 +1198,21 @@ export function buildContainerHeadShim(
     }
     return origXhrOpen.apply(this, args);
   };
+
+  if (typeof window.EventSource === "function") {
+    var OrigEventSource = window.EventSource;
+    var PatchedEventSource = function(url, eventSourceInitDict) {
+      var target = typeof url === "string"
+        ? toGatewayUrl(url)
+        : (typeof URL !== "undefined" && url instanceof URL ? toGatewayUrl(url.toString()) : url);
+      return new OrigEventSource(target, eventSourceInitDict);
+    };
+    PatchedEventSource.prototype = OrigEventSource.prototype;
+    PatchedEventSource.CONNECTING = OrigEventSource.CONNECTING;
+    PatchedEventSource.OPEN = OrigEventSource.OPEN;
+    PatchedEventSource.CLOSED = OrigEventSource.CLOSED;
+    window.EventSource = PatchedEventSource;
+  }
 
   if (navigator && typeof navigator.sendBeacon === "function") {
     var origBeacon = navigator.sendBeacon.bind(navigator);
@@ -1522,7 +1617,8 @@ export async function generateGeminiContentEdge(
 }
 
 export async function handleMuseStaticAssetEdge(
-  request: Request
+  request: Request,
+  waitUntil?: (promise: Promise<unknown>) => void
 ): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return new Response("Method Not Allowed", { status: 405 });
@@ -1534,16 +1630,40 @@ export async function handleMuseStaticAssetEdge(
     return new Response("Invalid asset path", { status: 400 });
   }
 
+  const isImmutableStatic =
+    reqUrl.pathname.startsWith("/_next/static/") ||
+    reqUrl.pathname.startsWith("/fonts/");
+  const cfCaches = (globalThis as unknown as { caches?: CfCacheStorage }).caches;
+  const edgeCache = cfCaches?.default;
+  const cacheKeyReq = new Request(reqUrl.toString(), { method: "GET" });
+
+  if (request.method === "GET" && edgeCache) {
+    try {
+      const cached = await edgeCache.match(cacheKeyReq);
+      if (cached) {
+        return cached;
+      }
+    } catch {
+      // Proceed to upstream fetch
+    }
+  }
+
   try {
+    const reqHeaders = new Headers({
+      "User-Agent":
+        request.headers.get("user-agent") ||
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      Accept: request.headers.get("accept") || "*/*",
+    });
+    const inm = request.headers.get("if-none-match");
+    if (inm) reqHeaders.set("If-None-Match", inm);
+    const ims = request.headers.get("if-modified-since");
+    if (ims) reqHeaders.set("If-Modified-Since", ims);
+
     const upstream = await fetch(safeUpstreamUrl, {
       method: request.method,
       redirect: "follow",
-      headers: {
-        "User-Agent":
-          request.headers.get("user-agent") ||
-          "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        Accept: request.headers.get("accept") || "*/*",
-      },
+      headers: reqHeaders,
     });
 
     const outHeaders = new Headers();
@@ -1553,13 +1673,35 @@ export async function handleMuseStaticAssetEdge(
       }
     });
 
-    if (request.method === "HEAD") {
+    if (upstream.status === 200 && isImmutableStatic) {
+      outHeaders.set("Cache-Control", "public, max-age=31536000, immutable");
+    }
+
+    if (request.method === "HEAD" || upstream.status === 304) {
       return new Response(null, { status: upstream.status, headers: outHeaders });
     }
-    return new Response(upstream.body, {
+
+    const response = new Response(upstream.body, {
       status: upstream.status,
       headers: outHeaders,
     });
+
+    if (
+      request.method === "GET" &&
+      upstream.status === 200 &&
+      edgeCache &&
+      (isImmutableStatic ||
+        (outHeaders.get("cache-control") ?? "").includes("public"))
+    ) {
+      const putPromise = edgeCache
+        .put(cacheKeyReq, response.clone())
+        .catch(() => {});
+      if (typeof waitUntil === "function") {
+        waitUntil(putPromise);
+      }
+    }
+
+    return response;
   } catch {
     return new Response("Asset gateway unavailable", { status: 502 });
   }
@@ -1670,8 +1812,6 @@ export async function handleMuseContainerGatewayEdge(
     });
   }
 
-  // `confirm-otp` already saves `hatch_sess` directly on muse.ai; short-circuit optional
-  // auth.meta.com/hatch/session/* bootstrap (GET or POST) directly to /muse-web/CTR-XX/ via 303 See Other.
   if (isAuthMetaHatchSessionUrl(parsedSafeTarget)) {
     return new Response(null, {
       status: 303,
@@ -1808,7 +1948,7 @@ export async function handleMuseContainerGatewayEdge(
     });
     attachMirrorCookie(outHeaders);
 
-    if (request.method === "HEAD") {
+    if (request.method === "HEAD" || upstream.status === 304) {
       return new Response(null, { status: upstream.status, headers: outHeaders });
     }
 
@@ -1817,15 +1957,49 @@ export async function handleMuseContainerGatewayEdge(
     ).toLowerCase();
 
     if (contentTypeResp.includes("text/html")) {
-      const rawHtml = await upstream.text();
       const shim = buildContainerHeadShim(
         containerId,
         site,
         cleanPathAndSearch
       );
-      const injectedHtml = injectContainerShimIntoHtml(rawHtml, shim);
-
       outHeaders.set("Content-Type", "text/html; charset=utf-8");
+
+      // Zero-buffering native Cloudflare HTMLRewriter path for React 19 / Next.js Streaming SSR
+      const HtmlRewriterCtor = (
+        globalThis as unknown as {
+          HTMLRewriter?: { new (): CfHtmlRewriter };
+        }
+      ).HTMLRewriter;
+      if (typeof HtmlRewriterCtor === "function" && upstream.body) {
+        let injectedOnce = false;
+        const rewriter = new HtmlRewriterCtor()
+          .on("meta[http-equiv]", {
+            element(el) {
+              const eq = (el.getAttribute("http-equiv") || "").toLowerCase();
+              if (eq.includes("content-security-policy")) {
+                el.remove();
+              }
+            },
+          })
+          .on("head", {
+            element(el) {
+              if (!injectedOnce) {
+                injectedOnce = true;
+                el.prepend(shim, { html: true });
+              }
+            },
+          });
+
+        return rewriter.transform(
+          new Response(upstream.body, {
+            status: upstream.status,
+            headers: outHeaders,
+          })
+        );
+      }
+
+      const rawHtml = await upstream.text();
+      const injectedHtml = injectContainerShimIntoHtml(rawHtml, shim);
       return new Response(injectedHtml, {
         status: upstream.status,
         headers: outHeaders,

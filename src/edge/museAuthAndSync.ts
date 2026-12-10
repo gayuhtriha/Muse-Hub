@@ -32,12 +32,20 @@ const AUTH_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const AUTH_SESSION_MAX_AGE_SEC = 30 * 24 * 60 * 60;
 const PBKDF2_ITERATIONS = 100_000;
 const MAX_WORKSPACE_BYTES = 750_000;
+const PIN_L1_CACHE_TTL_MS = 60_000;
+const VERIFIED_TOKEN_L1_TTL_MS = 60_000;
 
 const PIN_RATE_WINDOW_MS = 60_000;
 const PIN_RATE_MAX_ATTEMPTS = 8;
 const pinAttemptWindowByClient = new Map<string, number[]>();
 
 let memoryPinFallback: StoredPinConfig | null = null;
+const pinConfigL1ByKv = new WeakMap<
+  object,
+  { cfg: StoredPinConfig | null; expiresAt: number }
+>();
+const verifiedSessionTokenCache = new Map<string, number>();
+
 let memoryWorkspaceFallback: CloudWorkspacePayload | null = null;
 let cachedWebCrypto: Crypto | null = null;
 
@@ -181,8 +189,26 @@ export async function verifyAuthSessionToken(
   if (parts.length !== 3 || parts[0] !== "v1") return false;
   const expMs = Number.parseInt(parts[1], 10);
   if (Number.isNaN(expMs) || expMs <= nowMs) return false;
+
+  const cacheKey = `${secretKeyHex.slice(0, 16)}:${token}`;
+  const cachedUntil = verifiedSessionTokenCache.get(cacheKey);
+  if (cachedUntil && cachedUntil > nowMs) {
+    return true;
+  }
+
   const expectedSig = await signHmacHex(secretKeyHex, `v1.${expMs}`);
-  return timingSafeEqualHex(parts[2].toLowerCase(), expectedSig.toLowerCase());
+  const ok = timingSafeEqualHex(parts[2].toLowerCase(), expectedSig.toLowerCase());
+  if (ok) {
+    if (verifiedSessionTokenCache.size >= 32) {
+      const oldest = verifiedSessionTokenCache.keys().next().value;
+      if (oldest) verifiedSessionTokenCache.delete(oldest);
+    }
+    verifiedSessionTokenCache.set(
+      cacheKey,
+      Math.min(expMs, nowMs + VERIFIED_TOKEN_L1_TTL_MS)
+    );
+  }
+  return ok;
 }
 
 function parseCookieHeader(cookieHeader: string | null): Record<string, string> {
@@ -245,9 +271,21 @@ export async function loadPinConfig(
   env: MuseEdgeEnv
 ): Promise<StoredPinConfig | null> {
   if (env?.MUSEHUB_KV) {
+    const now = Date.now();
+    const kvObj = env.MUSEHUB_KV as unknown as object;
+    const cached = pinConfigL1ByKv.get(kvObj);
+    if (cached && cached.expiresAt > now) {
+      return cached.cfg;
+    }
     try {
       const raw = await env.MUSEHUB_KV.get(PIN_KV_KEY);
-      if (!raw) return null;
+      if (!raw) {
+        pinConfigL1ByKv.set(kvObj, {
+          cfg: null,
+          expiresAt: now + PIN_L1_CACHE_TTL_MS,
+        });
+        return null;
+      }
       const parsed = JSON.parse(raw) as Partial<StoredPinConfig>;
       if (
         typeof parsed.saltHex === "string" &&
@@ -261,8 +299,16 @@ export async function loadPinConfig(
           updatedAt: parsed.updatedAt || new Date().toISOString(),
         };
         memoryPinFallback = cfg;
+        pinConfigL1ByKv.set(kvObj, {
+          cfg,
+          expiresAt: now + PIN_L1_CACHE_TTL_MS,
+        });
         return cfg;
       }
+      pinConfigL1ByKv.set(kvObj, {
+        cfg: null,
+        expiresAt: now + PIN_L1_CACHE_TTL_MS,
+      });
       return null;
     } catch {
       // Fallback to isolate memory if KV read fails transiently
@@ -276,7 +322,13 @@ export async function savePinConfig(
   cfg: StoredPinConfig | null
 ): Promise<void> {
   memoryPinFallback = cfg;
+  verifiedSessionTokenCache.clear();
   if (env?.MUSEHUB_KV) {
+    const kvObj = env.MUSEHUB_KV as unknown as object;
+    pinConfigL1ByKv.set(kvObj, {
+      cfg,
+      expiresAt: Date.now() + PIN_L1_CACHE_TTL_MS,
+    });
     if (!cfg) {
       await env.MUSEHUB_KV.delete(PIN_KV_KEY);
     } else {
@@ -304,10 +356,6 @@ export async function getEdgeAuthStatus(ctx: EdgeExecutionContext): Promise<{
   };
 }
 
-/**
- * Enforces Edge PIN Gate when a PIN has been configured in MUSEHUB_KV.
- * Returns null if request is authorized, or an HTTP 401 Response if locked.
- */
 export async function requireEdgeAuth(
   ctx: EdgeExecutionContext,
   mode: "json" | "html" = "json"

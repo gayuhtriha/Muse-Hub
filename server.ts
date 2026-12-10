@@ -251,7 +251,7 @@ function serializeContainerCookies(
   for (const [k, v] of jar.entries()) {
     if (nsPrefix === "") {
       if (k.startsWith("@")) continue;
-      if (site !== "muse.ai" && site.endsWith(".muse.ai") && k.startsWith("hatch_native_auth_")) {
+      if (site !== "muse.ai" && site.endsWith(".muse.ai") && (k.startsWith("hatch_native_auth_") || k.startsWith("__Host-"))) {
         continue;
       }
       pairs.push(`${k}=${v}`);
@@ -544,7 +544,7 @@ async function startServer() {
   app.use(express.json({ limit: "1mb" }));
 
   app.get("/api/health", (_req: Request, res: Response) => {
-    res.json({ ok: true, version: "5.3.4", runtime: "node-express-local" });
+    res.json({ ok: true, version: "5.3.5", runtime: "node-express-local" });
   });
 
   app.get("/api/muse/container-info", (req: Request, res: Response) => {
