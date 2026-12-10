@@ -7,6 +7,8 @@ import { fileURLToPath } from "url";
 import {
   type GatewaySite,
   buildContainerGatewayPath,
+  getCookieDomainNamespacePrefix,
+  isAuthMetaHatchSessionUrl,
   isPassiveAymhDiscoveryUrl,
   isValidContainerId,
   normalizeAllowedGatewaySite,
@@ -163,8 +165,10 @@ function loadPersistedContainerCookiesSync(): void {
 
 function storeUpstreamCookies(
   containerId: string,
-  setCookieHeaders: string[]
+  setCookieHeaders: string[],
+  site: GatewaySite = "muse.ai"
 ): void {
+  const nsPrefix = getCookieDomainNamespacePrefix(site);
   if (!setCookieHeaders || setCookieHeaders.length === 0) return;
   if (!isValidContainerId(containerId)) return;
 
@@ -204,24 +208,26 @@ function storeUpstreamCookies(
     const lowerAttrs = rawHeader.toLowerCase();
     const expiredByDate =
       lowerAttrs.includes("expires=") && lowerAttrs.includes("1970");
+    const storageKey = `${nsPrefix}${cookieName}`;
     if (
+      cookieName.startsWith("@") ||
       cookieVal === "" ||
       lowerAttrs.includes("max-age=0") ||
       lowerAttrs.includes("max-age=-") ||
       expiredByDate
     ) {
-      if (jar.delete(cookieName)) {
+      if (jar.delete(storageKey)) {
         mutated = true;
       }
       continue;
     }
 
-    if (!jar.has(cookieName) && jar.size >= MAX_COOKIES_PER_CONTAINER) {
+    if (!jar.has(storageKey) && jar.size >= MAX_COOKIES_PER_CONTAINER) {
       const oldestCookie = jar.keys().next().value;
       if (oldestCookie) jar.delete(oldestCookie);
     }
-    if (jar.get(cookieName) !== cookieVal) {
-      jar.set(cookieName, cookieVal);
+    if (jar.get(storageKey) !== cookieVal) {
+      jar.set(storageKey, cookieVal);
       mutated = true;
     }
   }
@@ -241,11 +247,17 @@ function serializeContainerCookies(
   const jar = containerCookieStore.get(containerId);
   if (!jar || jar.size === 0) return "";
   const pairs: string[] = [];
+  const nsPrefix = getCookieDomainNamespacePrefix(site);
   for (const [k, v] of jar.entries()) {
-    if (site !== "muse.ai" && site.endsWith(".muse.ai") && k.startsWith("hatch_native_auth_")) {
-      continue;
+    if (nsPrefix === "") {
+      if (k.startsWith("@")) continue;
+      if (site !== "muse.ai" && site.endsWith(".muse.ai") && k.startsWith("hatch_native_auth_")) {
+        continue;
+      }
+      pairs.push(`${k}=${v}`);
+    } else if (k.startsWith(nsPrefix)) {
+      pairs.push(`${k.slice(nsPrefix.length)}=${v}`);
     }
-    pairs.push(`${k}=${v}`);
   }
   return pairs.join("; ");
 }
@@ -353,6 +365,10 @@ async function startServer() {
           res.redirect(302, `/muse-web/${containerId}/?aymh_complete=1`);
           return;
         }
+        if (isAuthMetaHatchSessionUrl(parsedTarget)) {
+          res.redirect(303, `/muse-web/${containerId}/`);
+          return;
+        }
         const allowedTargetSite = normalizeAllowedGatewaySite(parsedTarget.hostname);
         if (allowedTargetSite) {
           res.redirect(
@@ -382,6 +398,10 @@ async function startServer() {
       const cleanPathAndSearch = `${subPath}${parsedLocal.search || ""}`;
 
       const safeTargetUrl = resolveSafeGatewayTarget(site, cleanPathAndSearch);
+      if (safeTargetUrl && isAuthMetaHatchSessionUrl(new URL(safeTargetUrl))) {
+        res.redirect(303, `/muse-web/${containerId}/`);
+        return;
+      }
       if (!safeTargetUrl) {
         res
           .status(400)
@@ -432,7 +452,7 @@ async function startServer() {
         });
 
         const setCookies = extractSetCookieHeaders(upstream.headers);
-        storeUpstreamCookies(containerId, setCookies);
+        storeUpstreamCookies(containerId, setCookies, site);
 
         if (
           upstream.status === 301 ||
@@ -524,7 +544,7 @@ async function startServer() {
   app.use(express.json({ limit: "1mb" }));
 
   app.get("/api/health", (_req: Request, res: Response) => {
-    res.json({ ok: true, version: "5.3.3", runtime: "node-express-local" });
+    res.json({ ok: true, version: "5.3.4", runtime: "node-express-local" });
   });
 
   app.get("/api/muse/container-info", (req: Request, res: Response) => {

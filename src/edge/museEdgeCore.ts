@@ -3,7 +3,9 @@ import {
   type GatewaySite,
   buildContainerGatewayPath,
   buildContainerStoragePrefix,
+  getCookieDomainNamespacePrefix,
   getGatewayOriginForSite,
+  isAuthMetaHatchSessionUrl,
   isPassiveAymhDiscoveryUrl,
   isValidContainerId,
   normalizeAllowedGatewaySite,
@@ -50,7 +52,7 @@ export interface HistoryTurn {
 }
 
 export const MAX_CONTAINERS = 50;
-export const MAX_COOKIES_PER_CONTAINER = 50;
+export const MAX_COOKIES_PER_CONTAINER = 80;
 export const MAX_COOKIE_VALUE_LEN = 4096;
 export const COOKIE_KV_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
 export const MIRROR_COOKIE_MAX_CHARS = 3400;
@@ -158,7 +160,7 @@ export function sanitizeCookieRecord(
       k === "__proto__" ||
       k === "constructor" ||
       !k.trim() ||
-      k.length > 256 ||
+      k.length > 300 ||
       /[;\r\n=]/.test(k)
     ) {
       continue;
@@ -244,7 +246,7 @@ async function loadVersionedContainerCookieJar(
       }
       return { jar: {}, updatedAt: 0, existsInKv: false };
     } catch {
-      // Fall back to isolate memory store if KV read fails transiently
+      // Fall back to isolate memory store
     }
   }
   if (mem) {
@@ -442,11 +444,13 @@ export async function readContainerCookieJarWithRequestMirror(
 
 export function applyUpstreamSetCookiesToJar(
   existingJar: Record<string, string>,
-  setCookieHeaders: string[]
+  setCookieHeaders: string[],
+  site: GatewaySite = "muse.ai"
 ): { jar: Record<string, string>; mutated: boolean } {
   if (!setCookieHeaders || setCookieHeaders.length === 0) {
     return { jar: existingJar, mutated: false };
   }
+  const nsPrefix = getCookieDomainNamespacePrefix(site);
   const normalizedHeaders = setCookieHeaders.flatMap((h) =>
     splitFoldedSetCookieHeader(h)
   );
@@ -464,6 +468,7 @@ export function applyUpstreamSetCookiesToJar(
     if (
       !cookieName ||
       cookieName.length > 256 ||
+      cookieName.startsWith("@") ||
       /[;\r\n=]/.test(cookieName) ||
       cookieVal.length > MAX_COOKIE_VALUE_LEN ||
       /[\r\n]/.test(cookieVal)
@@ -471,6 +476,7 @@ export function applyUpstreamSetCookiesToJar(
       continue;
     }
 
+    const storageKey = `${nsPrefix}${cookieName}`;
     const lowerAttrs = rawHeader.toLowerCase();
     const expiredByDate =
       lowerAttrs.includes("expires=") && lowerAttrs.includes("1970");
@@ -480,8 +486,8 @@ export function applyUpstreamSetCookiesToJar(
       lowerAttrs.includes("max-age=-") ||
       expiredByDate
     ) {
-      if (Object.prototype.hasOwnProperty.call(nextJar, cookieName)) {
-        delete nextJar[cookieName];
+      if (Object.prototype.hasOwnProperty.call(nextJar, storageKey)) {
+        delete nextJar[storageKey];
         mutated = true;
       }
       continue;
@@ -489,13 +495,13 @@ export function applyUpstreamSetCookiesToJar(
 
     const keys = Object.keys(nextJar);
     if (
-      !Object.prototype.hasOwnProperty.call(nextJar, cookieName) &&
+      !Object.prototype.hasOwnProperty.call(nextJar, storageKey) &&
       keys.length >= MAX_COOKIES_PER_CONTAINER
     ) {
       delete nextJar[keys[0]];
     }
-    if (nextJar[cookieName] !== cookieVal) {
-      nextJar[cookieName] = cookieVal;
+    if (nextJar[storageKey] !== cookieVal) {
+      nextJar[storageKey] = cookieVal;
       mutated = true;
     }
   }
@@ -508,15 +514,25 @@ export function serializeCookieJarHeader(
   site: GatewaySite = "muse.ai"
 ): string {
   const normalizedSite = normalizeAllowedGatewaySite(site) ?? "muse.ai";
+  const nsPrefix = getCookieDomainNamespacePrefix(normalizedSite);
   const isSubdomainOfMuse =
     normalizedSite !== "muse.ai" && normalizedSite.endsWith(".muse.ai");
   const pairs: string[] = [];
+
   for (const [k, v] of Object.entries(jar)) {
     if (!k || !v) continue;
-    if (isSubdomainOfMuse && k.startsWith("hatch_native_auth_")) {
-      continue;
+    if (nsPrefix === "") {
+      if (k.startsWith("@")) continue;
+      if (isSubdomainOfMuse && k.startsWith("hatch_native_auth_")) {
+        continue;
+      }
+      pairs.push(`${k}=${v}`);
+    } else if (k.startsWith(nsPrefix)) {
+      const cleanName = k.slice(nsPrefix.length);
+      if (cleanName) {
+        pairs.push(`${cleanName}=${v}`);
+      }
     }
-    pairs.push(`${k}=${v}`);
   }
   return pairs.join("; ");
 }
@@ -531,6 +547,10 @@ export function buildUpstreamGatewayHeaders(
   const normalizedSite = normalizeAllowedGatewaySite(site) ?? "muse.ai";
   const isMuseSubdomain =
     normalizedSite !== "muse.ai" && normalizedSite.endsWith(".muse.ai");
+  const isMetaAuthBroker =
+    normalizedSite === "auth.meta.com" || normalizedSite === "agent.meta.ai";
+  const isMuseAiBackend =
+    normalizedSite === "museai.com" || normalizedSite.endsWith(".museai.com");
 
   const canonicalPageOrigin =
     normalizedSite === "musechat.ai"
@@ -546,8 +566,42 @@ export function buildUpstreamGatewayHeaders(
     .trim()
     .toLowerCase();
 
+  if (isMetaAuthBroker) {
+    const brokerHeaders = new Headers({
+      "User-Agent":
+        request.headers.get("user-agent") ||
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      Accept:
+        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "Accept-Language":
+        request.headers.get("accept-language") ||
+        "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7",
+      Referer: `${canonicalPageOrigin}/`,
+      "Sec-Fetch-Site": "cross-site",
+      "Sec-Fetch-Mode": "navigate",
+      "Sec-Fetch-Dest": "document",
+    });
+    if (method !== "GET" && method !== "HEAD") {
+      brokerHeaders.set("Origin", canonicalPageOrigin);
+    }
+    const ct = request.headers.get("content-type");
+    if (ct) {
+      brokerHeaders.set("Content-Type", ct);
+    }
+    request.headers.forEach((rawVal, rawKey) => {
+      if (rawKey.toLowerCase().startsWith("sec-ch-")) {
+        brokerHeaders.set(rawKey, rawVal);
+      }
+    });
+    if (serializedCookies) {
+      brokerHeaders.set("Cookie", serializedCookies);
+    }
+    return brokerHeaders;
+  }
+
   const isApiOrRsc =
     normalizedSite === "api.muse.ai" ||
+    isMuseAiBackend ||
     subPath.startsWith("/api/") ||
     request.headers.has("rsc") ||
     cleanPathAndSearch.includes("_rsc=");
@@ -585,9 +639,12 @@ export function buildUpstreamGatewayHeaders(
     if (request.headers.get("sec-fetch-user") === "?1") {
       forwardHeaders.set("Sec-Fetch-User", "?1");
     }
-  } else if (isMuseSubdomain) {
+  } else if (isMuseSubdomain || isMuseAiBackend) {
     forwardHeaders.set("Origin", canonicalPageOrigin);
-    forwardHeaders.set("Sec-Fetch-Site", "same-site");
+    forwardHeaders.set(
+      "Sec-Fetch-Site",
+      isMuseAiBackend ? "cross-site" : "same-site"
+    );
     forwardHeaders.set("Sec-Fetch-Mode", "cors");
     forwardHeaders.set("Sec-Fetch-Dest", "empty");
   } else {
@@ -682,7 +739,7 @@ export function renderExternalSsoNoticeHtml(
         derivedProvider = escapeHtml(parsed.hostname.toLowerCase());
       }
     } catch {
-      // Fallback to default muse.ai URL
+      // Fallback
     }
   }
 
@@ -874,6 +931,10 @@ export function buildContainerHeadShim(
   }
   installStorageSandbox("localStorage");
   installStorageSandbox("sessionStorage");
+  try {
+    // Mark optional external meta.com store cookie sync as completed so post-OTP login navigates directly to muse.ai workspace
+    window.sessionStorage.setItem("auth_meta_session_bootstrap_attempted", "1");
+  } catch (e) {}
 
   var STATIC_PREFIXES = ["/_next/", "/images/", "/videos/", "/fonts/", "/i18n/", "/favicon.ico", "/muse-web/"];
   function isPassthroughStatic(p) {
@@ -887,6 +948,9 @@ export function buildContainerHeadShim(
     var h = String(host).toLowerCase();
     if (h === "muse.ai" || h === "www.muse.ai") return "muse.ai";
     if (/^(?:[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\\.)+muse\\.ai$/.test(h)) return h;
+    if (h === "auth.meta.com") return "auth.meta.com";
+    if (h === "agent.meta.ai") return "agent.meta.ai";
+    if (h === "museai.com" || /^(?:[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\\.)+museai\\.com$/.test(h)) return h;
     if (h === "musechat.ai" || h === "www.musechat.ai") return "musechat.ai";
     return null;
   }
@@ -901,6 +965,11 @@ export function buildContainerHeadShim(
       h === "meta.com" || h.slice(-9) === ".meta.com" ||
       h === "meta.ai" || h.slice(-8) === ".meta.ai"
     );
+  }
+  function isHatchSessionBootstrapUrlObj(u) {
+    var h = String(u.hostname || "").toLowerCase();
+    var p = String(u.pathname || "");
+    return h === "auth.meta.com" && (p === "/hatch/session" || p.indexOf("/hatch/session/") === 0);
   }
   function appendSiteParam(gwUrl, targetSite) {
     var s = targetSite || CFG.site;
@@ -924,6 +993,9 @@ export function buildContainerHeadShim(
       if (isPassiveAymhUrlObj(u)) {
         return CFG.gatewayPrefix + "/?aymh_complete=1";
       }
+      if (isHatchSessionBootstrapUrlObj(u)) {
+        return CFG.gatewayPrefix + "/";
+      }
       if (u.origin === window.location.origin) {
         if (isPassthroughStatic(u.pathname)) return raw;
         return appendSiteParam(CFG.gatewayPrefix + u.pathname + u.search, CFG.site) + u.hash;
@@ -944,6 +1016,9 @@ export function buildContainerHeadShim(
       var host = u.hostname.toLowerCase();
       if (isPassiveAymhUrlObj(u)) {
         return CFG.gatewayPrefix + "/?aymh_complete=1";
+      }
+      if (isHatchSessionBootstrapUrlObj(u)) {
+        return CFG.gatewayPrefix + "/";
       }
       if (u.origin === window.location.origin || resolveGatewaySiteFromHost(host)) {
         return toGatewayUrl(raw);
@@ -1523,11 +1598,16 @@ export async function handleMuseContainerGatewayEdge(
     ) {
       return new Response("Skema URL tidak diizinkan.", { status: 400 });
     }
-    // Auto-recover passive AYMH cookie-discovery hops (auth.muse.ai/aymh, facebook.com/aymh/redirect, instagram.com/aymh)
     if (isPassiveAymhDiscoveryUrl(parsedTarget)) {
       return new Response(null, {
         status: 302,
         headers: { Location: `/muse-web/${containerId}/?aymh_complete=1` },
+      });
+    }
+    if (isAuthMetaHatchSessionUrl(parsedTarget)) {
+      return new Response(null, {
+        status: 303,
+        headers: { Location: `/muse-web/${containerId}/` },
       });
     }
     const allowedTargetSite = normalizeAllowedGatewaySite(parsedTarget.hostname);
@@ -1568,7 +1648,7 @@ export async function handleMuseContainerGatewayEdge(
         );
       }
     } catch {
-      // Leave non-URL origin params untouched
+      // Leave untouched
     }
   }
   const qs = cleanParams.toString();
@@ -1582,11 +1662,20 @@ export async function handleMuseContainerGatewayEdge(
     });
   }
 
-  // Short-circuit passive AYMH discovery endpoints directly to ?aymh_complete=1 inside the container
-  if (isPassiveAymhDiscoveryUrl(new URL(safeTargetUrl))) {
+  const parsedSafeTarget = new URL(safeTargetUrl);
+  if (isPassiveAymhDiscoveryUrl(parsedSafeTarget)) {
     return new Response(null, {
       status: 302,
       headers: { Location: `/muse-web/${containerId}/?aymh_complete=1` },
+    });
+  }
+
+  // `confirm-otp` already saves `hatch_sess` directly on muse.ai; short-circuit optional
+  // auth.meta.com/hatch/session/* bootstrap (GET or POST) directly to /muse-web/CTR-XX/ via 303 See Other.
+  if (isAuthMetaHatchSessionUrl(parsedSafeTarget)) {
+    return new Response(null, {
+      status: 303,
+      headers: { Location: `/muse-web/${containerId}/` },
     });
   }
 
@@ -1621,7 +1710,8 @@ export async function handleMuseContainerGatewayEdge(
     if (setCookies.length > 0) {
       const { jar: updatedJar, mutated } = applyUpstreamSetCookiesToJar(
         existingJar,
-        setCookies
+        setCookies,
+        site
       );
       if (mutated) {
         const savedAt = await saveContainerCookieJar(
@@ -1670,6 +1760,14 @@ export async function handleMuseContainerGatewayEdge(
             });
           }
 
+          if (isAuthMetaHatchSessionUrl(resolvedLoc)) {
+            redirectHeaders.set("Location", `/muse-web/${containerId}/`);
+            return new Response(null, {
+              status: 303,
+              headers: redirectHeaders,
+            });
+          }
+
           const allowedRedirectSite = normalizeAllowedGatewaySite(locHost);
           if (allowedRedirectSite) {
             redirectHeaders.set(
@@ -1697,7 +1795,7 @@ export async function handleMuseContainerGatewayEdge(
             headers: redirectHeaders,
           });
         } catch {
-          // Fall through if Location header is malformed
+          // Fall through
         }
       }
     }
@@ -1739,7 +1837,11 @@ export async function handleMuseContainerGatewayEdge(
       headers: outHeaders,
     });
   } catch {
-    if (subPath.startsWith("/api/") || site === "api.muse.ai") {
+    if (
+      subPath.startsWith("/api/") ||
+      site === "api.muse.ai" ||
+      site.endsWith(".museai.com")
+    ) {
       return jsonResponse(
         { error: "Upstream Muse gateway request failed.", site },
         502

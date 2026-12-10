@@ -39,11 +39,6 @@ export interface ScopedStorageAdapter {
   key: (index: number) => string | null;
 }
 
-/**
- * Pure per-container storage namespace adapter matching the gateway <head> sandbox.
- * Ensures clear() only deletes keys prefixed with __musehub_${containerId}__:
- * and never touches MuseHub v5 workspace state, operatorNotes, or sibling containers.
- */
 export function createScopedStorageAdapter(
   backingStore: Map<string, string>,
   containerId: string
@@ -102,13 +97,20 @@ export const ALLOWED_GATEWAY_ORIGINS: Record<string, string> = {
   "auth.muse.ai": "https://auth.muse.ai",
   "api.muse.ai": "https://api.muse.ai",
   "preview.muse.ai": "https://preview.muse.ai",
+  "auth.meta.com": "https://auth.meta.com",
+  "agent.meta.ai": "https://agent.meta.ai",
+  "production.museai.com": "https://production.museai.com",
   "musechat.ai": "https://musechat.ai",
 };
 
 /**
- * Validates and normalizes any official `muse.ai` / `*.muse.ai` (such as `auth.muse.ai`,
- * `api.muse.ai`, `app.muse.ai`, `preview.muse.ai`) or `musechat.ai` hostname.
- * Strictly blocks lookalike domains (`evilmuse.ai`, `muse.ai.evil.com`), IPs, or ports.
+ * Validates and normalizes any official first-party Muse / Hatch hostname:
+ * - `muse.ai` and `*.muse.ai` (`auth.muse.ai`, `api.muse.ai`, `preview.muse.ai`)
+ * - `auth.meta.com` (Meta Hatch OIDC & `/hatch/session/bootstrap/` session broker)
+ * - `agent.meta.ai` (Meta Hatch SSO broker)
+ * - `*.museai.com` (`production.museai.com`)
+ * - `musechat.ai`
+ * Strictly blocks arbitrary external domains, lookalikes (`evilmuse.ai`), IPs, and ports.
  */
 export function normalizeAllowedGatewaySite(
   rawHostOrSite: unknown
@@ -122,6 +124,18 @@ export function normalizeAllowedGatewaySite(
   if (/^(?:[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\.)+muse\.ai$/.test(host)) {
     return host;
   }
+  if (host === "auth.meta.com") {
+    return "auth.meta.com";
+  }
+  if (host === "agent.meta.ai") {
+    return "agent.meta.ai";
+  }
+  if (
+    host === "museai.com" ||
+    /^(?:[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\.)+museai\.com$/.test(host)
+  ) {
+    return host;
+  }
   if (host === "musechat.ai" || host === "www.musechat.ai") {
     return "musechat.ai";
   }
@@ -129,11 +143,34 @@ export function normalizeAllowedGatewaySite(
 }
 
 /**
+ * Returns the registrable-domain cookie namespace prefix within a container's jar.
+ * `muse.ai` / `*.muse.ai` uses `""` for 100% backward compatibility with existing KV jars,
+ * while `auth.meta.com`, `agent.meta.ai`, `*.museai.com`, and `musechat.ai` are isolated
+ * by domain group so cookies (such as `datr`) never collide or leak across root domains.
+ */
+export function getCookieDomainNamespacePrefix(site: GatewaySite): string {
+  const normalized = normalizeAllowedGatewaySite(site) ?? "muse.ai";
+  if (normalized === "muse.ai" || normalized.endsWith(".muse.ai")) {
+    return "";
+  }
+  if (normalized === "auth.meta.com" || normalized.endsWith(".meta.com")) {
+    return "@meta.com:";
+  }
+  if (normalized === "agent.meta.ai" || normalized.endsWith(".meta.ai")) {
+    return "@meta.ai:";
+  }
+  if (normalized === "museai.com" || normalized.endsWith(".museai.com")) {
+    return "@museai.com:";
+  }
+  if (normalized === "musechat.ai") {
+    return "@musechat.ai:";
+  }
+  return `@${normalized}:`;
+}
+
+/**
  * Detects Meta's passive cross-domain AYMH ("Accounts You May Have") cookie-discovery
- * redirect hops (`auth.muse.ai/aymh/*`, `www.facebook.com/aymh/redirect*`, `www.instagram.com/aymh/*`,
- * `meta.com/aymh/*`). Inside an isolated multi-account Muse container, short-circuiting passive
- * AYMH redirect hops directly to `/muse-web/CTR-XX/?aymh_complete=1` prevents top-level
- * Facebook/Instagram iframe X-Frame-Options blocks and lands straight on the native Muse login form.
+ * redirect hops (`auth.muse.ai/aymh/*`, `www.facebook.com/aymh/redirect*`, `www.instagram.com/aymh/*`).
  */
 export function isPassiveAymhDiscoveryUrl(parsed: URL): boolean {
   const host = parsed.hostname.toLowerCase();
@@ -152,6 +189,19 @@ export function isPassiveAymhDiscoveryUrl(parsed: URL): boolean {
     host.endsWith(".meta.com") ||
     host === "meta.ai" ||
     host.endsWith(".meta.ai")
+  );
+}
+
+/**
+ * Detects `https://auth.meta.com/hatch/session/*` POST-only bootstrap endpoints.
+ * When accessed via GET (e.g. recovering from a legacy `/__external-sso` tab reload after OTP login),
+ * the container redirects straight to `/muse-web/CTR-XX/` where the authenticated Muse session lives.
+ */
+export function isAuthMetaHatchSessionUrl(parsed: URL): boolean {
+  return (
+    parsed.hostname.toLowerCase() === "auth.meta.com" &&
+    (parsed.pathname === "/hatch/session" ||
+      parsed.pathname.startsWith("/hatch/session/"))
   );
 }
 
@@ -186,10 +236,6 @@ export function isValidContainerId(containerId: string): boolean {
   return /^CTR-\d{2,4}$/.test(containerId);
 }
 
-/**
- * Safely resolves an untrusted relative sub-path against an allowlisted upstream origin.
- * Blocks protocol-relative URLs (//evil.com), backslash tricks (/\evil.com), and origin escapes.
- */
 export function resolveSafeGatewayTarget(
   site: GatewaySite,
   rawSubPath: string
@@ -305,8 +351,12 @@ export function buildIframeSrcForTab(
   }
 
   try {
-    if (isPassiveAymhDiscoveryUrl(new URL(check.url))) {
+    const parsed = new URL(check.url);
+    if (isPassiveAymhDiscoveryUrl(parsed)) {
       return `/muse-web/${encodeURIComponent(containerId)}/?aymh_complete=1`;
+    }
+    if (isAuthMetaHatchSessionUrl(parsed)) {
+      return `/muse-web/${encodeURIComponent(containerId)}/`;
     }
   } catch {
     // Fall through

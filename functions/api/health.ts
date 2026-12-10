@@ -8,7 +8,7 @@ export async function onRequestGet(ctx: EdgeExecutionContext): Promise<Response>
   const pinCfg = await loadPinConfig(ctx.env);
   return jsonResponse({
     ok: true,
-    version: "5.3.3",
+    version: "5.3.4",
     uiEdition: "apple-liquid-glass",
     themes: ["light", "dark"],
     service: "musehub-studio-edge",

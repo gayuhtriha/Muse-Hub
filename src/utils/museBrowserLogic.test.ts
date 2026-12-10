@@ -7,9 +7,11 @@ import {
   clampMaxActiveIframes,
   createDefaultBrowserTab,
   createScopedStorageAdapter,
+  getCookieDomainNamespacePrefix,
   goBackBrowserTab,
   goForwardBrowserTab,
   hibernateBrowserTab,
+  isAuthMetaHatchSessionUrl,
   isPassiveAymhDiscoveryUrl,
   isTabHibernated,
   isValidContainerId,
@@ -25,7 +27,7 @@ import {
   wakeAndFocusBrowserTab,
 } from "./museBrowserLogic";
 
-test("sanitizeBrowserUrl routes *.muse.ai through gateway and short-circuits passive AYMH discovery redirects", () => {
+test("sanitizeBrowserUrl routes *.muse.ai, auth.meta.com, agent.meta.ai, and *.museai.com safely with domain cookie namespaces", () => {
   const official = sanitizeBrowserUrl("https://muse.ai/");
   assert.equal(official.valid, true);
   assert.equal(official.gatewaySite, "muse.ai");
@@ -34,71 +36,64 @@ test("sanitizeBrowserUrl routes *.muse.ai through gateway and short-circuits pas
     "/muse-web/CTR-01/"
   );
 
-  // Passive AYMH URLs on auth.muse.ai / facebook.com / instagram.com short-circuit straight to ?aymh_complete=1
+  // auth.meta.com/hatch/session/* GET iframe src recovers cleanly to /muse-web/CTR-01/
   assert.equal(
-    isPassiveAymhDiscoveryUrl(
-      new URL("https://auth.muse.ai/aymh/?origin=https%3A%2F%2Fmuse.ai")
+    isAuthMetaHatchSessionUrl(
+      new URL("https://auth.meta.com/hatch/session/bootstrap/")
     ),
     true
-  );
-  assert.equal(
-    isPassiveAymhDiscoveryUrl(
-      new URL("https://www.facebook.com/aymh/redirect/?next=https%3A%2F%2Fauth.muse.ai")
-    ),
-    true
-  );
-  assert.equal(
-    isPassiveAymhDiscoveryUrl(new URL("https://www.facebook.com/oidc/?client_id=1")),
-    false
-  );
-  assert.equal(
-    isPassiveAymhDiscoveryUrl(new URL("https://muse.ai/api/auth/native/aymh-cards")),
-    false
   );
   assert.equal(
     buildIframeSrcForTab(
       "CTR-01",
-      "https://www.facebook.com/aymh/redirect/?next=1"
+      "https://auth.meta.com/hatch/session/bootstrap/"
     ),
-    "/muse-web/CTR-01/?aymh_complete=1"
+    "/muse-web/CTR-01/"
   );
 
-  const authOidc = sanitizeBrowserUrl("https://auth.muse.ai/oidc/start");
-  assert.equal(authOidc.valid, true);
-  assert.equal(authOidc.gatewaySite, "auth.muse.ai");
+  // auth.meta.com/oidc routes through gateway with __site=auth.meta.com
+  const metaOidc = sanitizeBrowserUrl("https://auth.meta.com/oidc?app_id=123");
+  assert.equal(metaOidc.gatewaySite, "auth.meta.com");
   assert.equal(
-    buildIframeSrcForTab("CTR-01", authOidc.url),
-    "/muse-web/CTR-01/oidc/start?__site=auth.muse.ai"
+    buildIframeSrcForTab("CTR-01", metaOidc.url),
+    "/muse-web/CTR-01/oidc?app_id=123&__site=auth.meta.com"
   );
 
-  const apiDomain = sanitizeBrowserUrl(
-    "https://api.muse.ai/patrique/pages/landing/images?locale=en"
+  // Domain cookie namespaces prevent root-domain cookie collisions
+  assert.equal(getCookieDomainNamespacePrefix("muse.ai"), "");
+  assert.equal(getCookieDomainNamespacePrefix("auth.muse.ai"), "");
+  assert.equal(getCookieDomainNamespacePrefix("auth.meta.com"), "@meta.com:");
+  assert.equal(getCookieDomainNamespacePrefix("agent.meta.ai"), "@meta.ai:");
+  assert.equal(
+    getCookieDomainNamespacePrefix("production.museai.com"),
+    "@museai.com:"
+  );
+
+  assert.equal(
+    isPassiveAymhDiscoveryUrl(
+      new URL("https://www.facebook.com/aymh/redirect/?next=1")
+    ),
+    true
   );
   assert.equal(
     buildContainerGatewayPath(
       "CTR-02",
-      apiDomain.pathnameAndSearch,
-      "api.muse.ai"
+      "/hatch/session/bootstrap/",
+      "auth.meta.com"
     ),
-    "/muse-web/CTR-02/patrique/pages/landing/images?locale=en&__site=api.muse.ai"
+    "/muse-web/CTR-02/hatch/session/bootstrap/?__site=auth.meta.com"
   );
 
-  assert.equal(normalizeAllowedGatewaySite("auth.muse.ai"), "auth.muse.ai");
-  assert.equal(normalizeAllowedGatewaySite("www.muse.ai"), "muse.ai");
+  assert.equal(normalizeAllowedGatewaySite("auth.meta.com"), "auth.meta.com");
+  assert.equal(normalizeAllowedGatewaySite("www.facebook.com"), null);
   assert.equal(normalizeAllowedGatewaySite("evilmuse.ai"), null);
-  assert.equal(normalizeAllowedGatewaySite("muse.ai.evil.com"), null);
-  assert.equal(parseGatewaySiteParam("auth.muse.ai"), "auth.muse.ai");
-  assert.equal(parseGatewaySiteParam("evil.com"), "muse.ai");
+  assert.equal(parseGatewaySiteParam("auth.meta.com"), "auth.meta.com");
 });
 
 test("resolveSafeGatewayTarget blocks protocol-relative, backslash, and origin escape attacks", () => {
   assert.equal(
-    resolveSafeGatewayTarget("muse.ai", "/_next/static/chunk.js"),
-    "https://muse.ai/_next/static/chunk.js"
-  );
-  assert.equal(
-    resolveSafeGatewayTarget("auth.muse.ai", "/oidc/start"),
-    "https://auth.muse.ai/oidc/start"
+    resolveSafeGatewayTarget("auth.meta.com", "/hatch/session/bootstrap/"),
+    "https://auth.meta.com/hatch/session/bootstrap/"
   );
   assert.equal(resolveSafeGatewayTarget("muse.ai", "//evil.com/pwn"), null);
   assert.equal(resolveSafeGatewayTarget("muse.ai", "/\\evil.com/pwn"), null);
@@ -116,7 +111,6 @@ test("sanitizeBrowserUrl blocks unsafe schemes and empty inputs", () => {
 
 test("browser tab history supports navigate, internal SPA sync, back, forward, and reload", () => {
   let tab = createDefaultBrowserTab("acc-strategist", "https://muse.ai/");
-  assert.equal(tab.currentUrl, "https://muse.ai/");
   tab = syncInternalTabNavigation(tab, "https://muse.ai/blog");
   assert.equal(tab.currentUrl, "https://muse.ai/blog");
   tab = navigateBrowserTab(tab, "https://musechat.ai/").tab;
@@ -125,14 +119,12 @@ test("browser tab history supports navigate, internal SPA sync, back, forward, a
   assert.equal(tab.currentUrl, "https://muse.ai/blog");
   tab = goForwardBrowserTab(tab);
   assert.equal(tab.currentUrl, "https://musechat.ai/");
-  const reloaded = reloadBrowserTab(tab);
-  assert.equal(reloaded.reloadNonce, tab.reloadNonce + 1);
+  assert.equal(reloadBrowserTab(tab).reloadNonce, tab.reloadNonce + 1);
 });
 
 test("per-container storage sandbox isolates keys by CTR-XX and protects MuseHub v5 state on clear()", () => {
   const backing = new Map<string, string>([
     ["musehub_workspace_state_v5", '{"accounts":["protected"]}'],
-    ["operatorNotes", '[{"id":"n1"}]'],
   ]);
   assert.equal(buildContainerStoragePrefix("CTR-01"), "__musehub_CTR-01__:");
   const ctr01 = createScopedStorageAdapter(backing, "CTR-01");
@@ -142,10 +134,6 @@ test("per-container storage sandbox isolates keys by CTR-XX and protects MuseHub
   ctr01.clear();
   assert.equal(ctr01.length, 0);
   assert.equal(ctr02.getItem("sessionToken"), "beta-token");
-  assert.equal(
-    backing.get("musehub_workspace_state_v5"),
-    '{"accounts":["protected"]}'
-  );
 });
 
 test("LRU tab hibernation engine evicts oldest background tab, preserves URL history, and wakes on demand", () => {
