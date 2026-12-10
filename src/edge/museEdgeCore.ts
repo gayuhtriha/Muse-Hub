@@ -4,6 +4,7 @@ import {
   buildContainerGatewayPath,
   buildContainerStoragePrefix,
   getGatewayOriginForSite,
+  isPassiveAymhDiscoveryUrl,
   isValidContainerId,
   normalizeAllowedGatewaySite,
   parseGatewaySiteParam,
@@ -121,10 +122,6 @@ function decodeBase64UrlUtf8(encoded: string): string | null {
   }
 }
 
-/**
- * Safely splits RFC 6265 folded Set-Cookie header strings on commas that begin
- * a new `<cookie-name>=` pair without splitting `Expires=Thu, 01 Jan 1970...` dates.
- */
 export function splitFoldedSetCookieHeader(folded: string): string[] {
   if (!folded || !folded.trim()) return [];
   return folded
@@ -409,12 +406,6 @@ export function parseContainerJarMirrorFromRequest(
   return null;
 }
 
-/**
- * Resolves the authoritative container cookie jar across Cloudflare KV and the
- * path-scoped HttpOnly container mirror cookie (`Path=/muse-web/CTR-XX`).
- * Eliminates multi-isolate KV read-after-write races during rapid auth handshakes
- * (`muse.ai` -> `auth.muse.ai/aymh` -> `/api/auth/native/restart` -> `/start`).
- */
 export async function readContainerCookieJarWithRequestMirror(
   env: MuseEdgeEnv,
   containerId: string,
@@ -522,7 +513,6 @@ export function serializeCookieJarHeader(
   const pairs: string[] = [];
   for (const [k, v] of Object.entries(jar)) {
     if (!k || !v) continue;
-    // Host-only hatch_native_auth_* cookies belong strictly to muse.ai, whereas .muse.ai cookies (like datr) roam across *.muse.ai
     if (isSubdomainOfMuse && k.startsWith("hatch_native_auth_")) {
       continue;
     }
@@ -531,11 +521,6 @@ export function serializeCookieJarHeader(
   return pairs.join("; ");
 }
 
-/**
- * Synthesizes complete browser-authentic upstream headers (including Fetch Metadata
- * `Sec-Fetch-*`, Client Hints `Sec-CH-*`, `Origin`, `Referer`, and Hatch CSRF headers)
- * across `muse.ai`, `auth.muse.ai`, `api.muse.ai`, any `*.muse.ai` subdomain, and `musechat.ai`.
- */
 export function buildUpstreamGatewayHeaders(
   request: Request,
   site: GatewaySite,
@@ -775,7 +760,7 @@ export function renderExternalSsoNoticeHtml(
     </p>
     <input id="ext-url" class="url-box" type="text" readonly value="${validatedHref}" aria-label="Tautan tujuan eksternal" />
     <div class="actions">
-      <a class="btn btn-primary" href="/muse-web/${safeContainer}/">Kembali ke Halaman muse.ai</a>
+      <a class="btn btn-primary" href="/muse-web/${safeContainer}/?aymh_complete=1">Kembali ke Halaman muse.ai</a>
       <button id="copy-btn" type="button" class="btn btn-secondary">Salin Tautan</button>
       <span id="copy-msg" class="copied">Tautan disalin</span>
     </div>
@@ -905,6 +890,18 @@ export function buildContainerHeadShim(
     if (h === "musechat.ai" || h === "www.musechat.ai") return "musechat.ai";
     return null;
   }
+  function isPassiveAymhUrlObj(u) {
+    var p = String(u.pathname || "").toLowerCase();
+    if (p !== "/aymh" && p.indexOf("/aymh/") !== 0) return false;
+    var h = String(u.hostname || "").toLowerCase();
+    return (
+      h === "muse.ai" || h.slice(-8) === ".muse.ai" ||
+      h === "facebook.com" || h.slice(-13) === ".facebook.com" ||
+      h === "instagram.com" || h.slice(-14) === ".instagram.com" ||
+      h === "meta.com" || h.slice(-9) === ".meta.com" ||
+      h === "meta.ai" || h.slice(-8) === ".meta.ai"
+    );
+  }
   function appendSiteParam(gwUrl, targetSite) {
     var s = targetSite || CFG.site;
     if (!s || s === "muse.ai") return gwUrl;
@@ -924,6 +921,9 @@ export function buildContainerHeadShim(
     try {
       var u = new URL(raw, window.location.origin);
       var host = u.hostname.toLowerCase();
+      if (isPassiveAymhUrlObj(u)) {
+        return CFG.gatewayPrefix + "/?aymh_complete=1";
+      }
       if (u.origin === window.location.origin) {
         if (isPassthroughStatic(u.pathname)) return raw;
         return appendSiteParam(CFG.gatewayPrefix + u.pathname + u.search, CFG.site) + u.hash;
@@ -942,6 +942,9 @@ export function buildContainerHeadShim(
     try {
       var u = new URL(raw, window.location.origin);
       var host = u.hostname.toLowerCase();
+      if (isPassiveAymhUrlObj(u)) {
+        return CFG.gatewayPrefix + "/?aymh_complete=1";
+      }
       if (u.origin === window.location.origin || resolveGatewaySiteFromHost(host)) {
         return toGatewayUrl(raw);
       }
@@ -1520,7 +1523,13 @@ export async function handleMuseContainerGatewayEdge(
     ) {
       return new Response("Skema URL tidak diizinkan.", { status: 400 });
     }
-    // Auto-recover if target is an allowlisted first-party *.muse.ai / musechat.ai domain (such as auth.muse.ai/aymh)
+    // Auto-recover passive AYMH cookie-discovery hops (auth.muse.ai/aymh, facebook.com/aymh/redirect, instagram.com/aymh)
+    if (isPassiveAymhDiscoveryUrl(parsedTarget)) {
+      return new Response(null, {
+        status: 302,
+        headers: { Location: `/muse-web/${containerId}/?aymh_complete=1` },
+      });
+    }
     const allowedTargetSite = normalizeAllowedGatewaySite(parsedTarget.hostname);
     if (allowedTargetSite) {
       const recoveredPath = buildContainerGatewayPath(
@@ -1570,6 +1579,14 @@ export async function handleMuseContainerGatewayEdge(
     return new Response("Target URL ditolak oleh kebijakan keamanan.", {
       status: 400,
       headers: { "Content-Type": "text/plain; charset=utf-8" },
+    });
+  }
+
+  // Short-circuit passive AYMH discovery endpoints directly to ?aymh_complete=1 inside the container
+  if (isPassiveAymhDiscoveryUrl(new URL(safeTargetUrl))) {
+    return new Response(null, {
+      status: 302,
+      headers: { Location: `/muse-web/${containerId}/?aymh_complete=1` },
     });
   }
 
@@ -1641,6 +1658,17 @@ export async function handleMuseContainerGatewayEdge(
           const locHost = resolvedLoc.hostname.toLowerCase();
           const redirectHeaders = new Headers();
           attachMirrorCookie(redirectHeaders);
+
+          if (isPassiveAymhDiscoveryUrl(resolvedLoc)) {
+            redirectHeaders.set(
+              "Location",
+              `/muse-web/${containerId}/?aymh_complete=1`
+            );
+            return new Response(null, {
+              status: 302,
+              headers: redirectHeaders,
+            });
+          }
 
           const allowedRedirectSite = normalizeAllowedGatewaySite(locHost);
           if (allowedRedirectSite) {

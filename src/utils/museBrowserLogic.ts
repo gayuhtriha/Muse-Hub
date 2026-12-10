@@ -128,6 +128,33 @@ export function normalizeAllowedGatewaySite(
   return null;
 }
 
+/**
+ * Detects Meta's passive cross-domain AYMH ("Accounts You May Have") cookie-discovery
+ * redirect hops (`auth.muse.ai/aymh/*`, `www.facebook.com/aymh/redirect*`, `www.instagram.com/aymh/*`,
+ * `meta.com/aymh/*`). Inside an isolated multi-account Muse container, short-circuiting passive
+ * AYMH redirect hops directly to `/muse-web/CTR-XX/?aymh_complete=1` prevents top-level
+ * Facebook/Instagram iframe X-Frame-Options blocks and lands straight on the native Muse login form.
+ */
+export function isPassiveAymhDiscoveryUrl(parsed: URL): boolean {
+  const host = parsed.hostname.toLowerCase();
+  const path = parsed.pathname.toLowerCase();
+  if (path !== "/aymh" && !path.startsWith("/aymh/")) {
+    return false;
+  }
+  return (
+    host === "muse.ai" ||
+    host.endsWith(".muse.ai") ||
+    host === "facebook.com" ||
+    host.endsWith(".facebook.com") ||
+    host === "instagram.com" ||
+    host.endsWith(".instagram.com") ||
+    host === "meta.com" ||
+    host.endsWith(".meta.com") ||
+    host === "meta.ai" ||
+    host.endsWith(".meta.ai")
+  );
+}
+
 export function getGatewayOriginForSite(site: GatewaySite): string | null {
   const normalized = normalizeAllowedGatewaySite(site);
   if (!normalized) return null;
@@ -277,6 +304,14 @@ export function buildIframeSrcForTab(
     return `/muse-web/${encodeURIComponent(containerId)}/`;
   }
 
+  try {
+    if (isPassiveAymhDiscoveryUrl(new URL(check.url))) {
+      return `/muse-web/${encodeURIComponent(containerId)}/?aymh_complete=1`;
+    }
+  } catch {
+    // Fall through
+  }
+
   if (check.gatewaySite) {
     return buildContainerGatewayPath(
       containerId,
@@ -314,12 +349,6 @@ export function isTabHibernated(tab: BrowserTabState): boolean {
   return tab.status === "hibernated";
 }
 
-/**
- * Enforces the LRU active iframe cap across tabs.
- * Keeps up to maxActiveIframes tabs in "active" state (prioritizing protectedAccountId
- * if it is currently active, then most recently accessed tabs) and hibernates older background tabs
- * while preserving their URL history and tab identity.
- */
 export function rebalanceActiveTabs(
   tabs: BrowserTabState[],
   protectedAccountId: string,
@@ -485,10 +514,6 @@ export function reloadBrowserTab(
   };
 }
 
-/**
- * Updates the displayed URL and history when an internal SPA navigation occurs inside the iframe,
- * without mutating `frameUrl` or `reloadNonce` so the live iframe DOM is not remounted.
- */
 export function syncInternalTabNavigation(
   tab: BrowserTabState,
   newRawUrl: string

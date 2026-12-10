@@ -1,4 +1,4 @@
-const CACHE_NAME = "musehub-shell-v5.3.2";
+const CACHE_NAME = "musehub-shell-v5.3.3";
 const SHELL_ASSETS = ["/", "/manifest.webmanifest", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -32,7 +32,6 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Strictly bypass API routes and isolated Muse container gateway traffic
   if (
     url.pathname.startsWith("/api/") ||
     url.pathname.startsWith("/muse-web/") ||

@@ -7,6 +7,7 @@ import { fileURLToPath } from "url";
 import {
   type GatewaySite,
   buildContainerGatewayPath,
+  isPassiveAymhDiscoveryUrl,
   isValidContainerId,
   normalizeAllowedGatewaySite,
   parseGatewaySiteParam,
@@ -348,6 +349,10 @@ async function startServer() {
           res.status(400).type("text/plain").send("Skema URL tidak diizinkan.");
           return;
         }
+        if (isPassiveAymhDiscoveryUrl(parsedTarget)) {
+          res.redirect(302, `/muse-web/${containerId}/?aymh_complete=1`);
+          return;
+        }
         const allowedTargetSite = normalizeAllowedGatewaySite(parsedTarget.hostname);
         if (allowedTargetSite) {
           res.redirect(
@@ -441,6 +446,10 @@ async function startServer() {
             try {
               const resolvedLoc = new URL(loc, safeTargetUrl);
               const locHost = resolvedLoc.hostname.toLowerCase();
+              if (isPassiveAymhDiscoveryUrl(resolvedLoc)) {
+                res.redirect(302, `/muse-web/${containerId}/?aymh_complete=1`);
+                return;
+              }
               const allowedRedirectSite = normalizeAllowedGatewaySite(locHost);
               if (allowedRedirectSite) {
                 res.redirect(
@@ -515,7 +524,7 @@ async function startServer() {
   app.use(express.json({ limit: "1mb" }));
 
   app.get("/api/health", (_req: Request, res: Response) => {
-    res.json({ ok: true, version: "5.3.2", runtime: "node-express-local" });
+    res.json({ ok: true, version: "5.3.3", runtime: "node-express-local" });
   });
 
   app.get("/api/muse/container-info", (req: Request, res: Response) => {
