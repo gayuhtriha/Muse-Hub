@@ -1,4 +1,4 @@
-const CACHE_NAME = "musehub-shell-v5.3.1";
+const CACHE_NAME = "musehub-shell-v5.3.2";
 const SHELL_ASSETS = ["/", "/manifest.webmanifest", "/icon.svg"];
 
 self.addEventListener("install", (event) => {

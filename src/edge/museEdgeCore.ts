@@ -1,8 +1,11 @@
 import {
   ALLOWED_GATEWAY_ORIGINS,
   type GatewaySite,
+  buildContainerGatewayPath,
   buildContainerStoragePrefix,
+  getGatewayOriginForSite,
   isValidContainerId,
+  normalizeAllowedGatewaySite,
   parseGatewaySiteParam,
   resolveSafeGatewayTarget,
 } from "../utils/museBrowserLogic";
@@ -410,7 +413,7 @@ export function parseContainerJarMirrorFromRequest(
  * Resolves the authoritative container cookie jar across Cloudflare KV and the
  * path-scoped HttpOnly container mirror cookie (`Path=/muse-web/CTR-XX`).
  * Eliminates multi-isolate KV read-after-write races during rapid auth handshakes
- * (`/api/auth/native/restart` -> `/saved-accounts` -> `/start` -> `/confirm-otp`).
+ * (`muse.ai` -> `auth.muse.ai/aymh` -> `/api/auth/native/restart` -> `/start`).
  */
 export async function readContainerCookieJarWithRequestMirror(
   env: MuseEdgeEnv,
@@ -435,7 +438,6 @@ export async function readContainerCookieJarWithRequestMirror(
     return { jar: kvLoaded.jar, staleMirrorDetected: false };
   }
 
-  // KV has no entry yet: trust mirror if written within the eventual-consistency window (60s) or when KV is unbound
   if (
     !env.MUSEHUB_KV ||
     (mirror.updatedAt > 0 &&
@@ -444,7 +446,6 @@ export async function readContainerCookieJarWithRequestMirror(
     return { jar: mirror.jar, staleMirrorDetected: false };
   }
 
-  // KV entry was explicitly deleted/expired more than 60s ago; expire stale browser mirror cookie
   return { jar: {}, staleMirrorDetected: true };
 }
 
@@ -515,10 +516,14 @@ export function serializeCookieJarHeader(
   jar: Record<string, string>,
   site: GatewaySite = "muse.ai"
 ): string {
+  const normalizedSite = normalizeAllowedGatewaySite(site) ?? "muse.ai";
+  const isSubdomainOfMuse =
+    normalizedSite !== "muse.ai" && normalizedSite.endsWith(".muse.ai");
   const pairs: string[] = [];
   for (const [k, v] of Object.entries(jar)) {
     if (!k || !v) continue;
-    if (site === "api.muse.ai" && k.startsWith("hatch_native_auth_")) {
+    // Host-only hatch_native_auth_* cookies belong strictly to muse.ai, whereas .muse.ai cookies (like datr) roam across *.muse.ai
+    if (isSubdomainOfMuse && k.startsWith("hatch_native_auth_")) {
       continue;
     }
     pairs.push(`${k}=${v}`);
@@ -529,7 +534,7 @@ export function serializeCookieJarHeader(
 /**
  * Synthesizes complete browser-authentic upstream headers (including Fetch Metadata
  * `Sec-Fetch-*`, Client Hints `Sec-CH-*`, `Origin`, `Referer`, and Hatch CSRF headers)
- * required by Meta Muse's Hatch Native Auth (`POST /api/auth/native/*`) and Next.js App Router.
+ * across `muse.ai`, `auth.muse.ai`, `api.muse.ai`, any `*.muse.ai` subdomain, and `musechat.ai`.
  */
 export function buildUpstreamGatewayHeaders(
   request: Request,
@@ -538,8 +543,12 @@ export function buildUpstreamGatewayHeaders(
   cleanPathAndSearch: string,
   serializedCookies: string
 ): Headers {
+  const normalizedSite = normalizeAllowedGatewaySite(site) ?? "muse.ai";
+  const isMuseSubdomain =
+    normalizedSite !== "muse.ai" && normalizedSite.endsWith(".muse.ai");
+
   const canonicalPageOrigin =
-    site === "musechat.ai"
+    normalizedSite === "musechat.ai"
       ? ALLOWED_GATEWAY_ORIGINS["musechat.ai"]
       : ALLOWED_GATEWAY_ORIGINS["muse.ai"];
 
@@ -553,7 +562,7 @@ export function buildUpstreamGatewayHeaders(
     .toLowerCase();
 
   const isApiOrRsc =
-    site === "api.muse.ai" ||
+    normalizedSite === "api.muse.ai" ||
     subPath.startsWith("/api/") ||
     request.headers.has("rsc") ||
     cleanPathAndSearch.includes("_rsc=");
@@ -581,18 +590,21 @@ export function buildUpstreamGatewayHeaders(
     Referer: `${canonicalPageOrigin}/`,
   });
 
-  if (site === "api.muse.ai") {
-    forwardHeaders.set("Origin", canonicalPageOrigin);
-    forwardHeaders.set("Sec-Fetch-Site", "same-site");
-    forwardHeaders.set("Sec-Fetch-Mode", "cors");
-    forwardHeaders.set("Sec-Fetch-Dest", "empty");
-  } else if (isDocumentNavigation) {
-    forwardHeaders.set("Sec-Fetch-Site", "same-origin");
+  if (isDocumentNavigation) {
+    forwardHeaders.set(
+      "Sec-Fetch-Site",
+      isMuseSubdomain ? "same-site" : "same-origin"
+    );
     forwardHeaders.set("Sec-Fetch-Mode", "navigate");
     forwardHeaders.set("Sec-Fetch-Dest", "document");
     if (request.headers.get("sec-fetch-user") === "?1") {
       forwardHeaders.set("Sec-Fetch-User", "?1");
     }
+  } else if (isMuseSubdomain) {
+    forwardHeaders.set("Origin", canonicalPageOrigin);
+    forwardHeaders.set("Sec-Fetch-Site", "same-site");
+    forwardHeaders.set("Sec-Fetch-Mode", "cors");
+    forwardHeaders.set("Sec-Fetch-Dest", "empty");
   } else {
     forwardHeaders.set("Sec-Fetch-Site", "same-origin");
     forwardHeaders.set(
@@ -788,12 +800,14 @@ export function buildContainerHeadShim(
   site: GatewaySite,
   initialPathAndSearch: string
 ): string {
-  const upstreamOrigin = ALLOWED_GATEWAY_ORIGINS[site];
+  const normalizedSite = normalizeAllowedGatewaySite(site) ?? "muse.ai";
+  const upstreamOrigin =
+    getGatewayOriginForSite(normalizedSite) ?? "https://muse.ai";
   const storagePrefix = buildContainerStoragePrefix(containerId);
   const configJson = JSON.stringify({
     containerId,
     storagePrefix,
-    site,
+    site: normalizedSite,
     upstreamOrigin,
     gatewayPrefix: `/muse-web/${containerId}`,
     initialPath: initialPathAndSearch || "/",
@@ -883,9 +897,17 @@ export function buildContainerHeadShim(
     }
     return false;
   }
+  function resolveGatewaySiteFromHost(host) {
+    if (!host) return null;
+    var h = String(host).toLowerCase();
+    if (h === "muse.ai" || h === "www.muse.ai") return "muse.ai";
+    if (/^(?:[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\\.)+muse\\.ai$/.test(h)) return h;
+    if (h === "musechat.ai" || h === "www.musechat.ai") return "musechat.ai";
+    return null;
+  }
   function appendSiteParam(gwUrl, targetSite) {
     var s = targetSite || CFG.site;
-    if (s !== "musechat.ai" && s !== "api.muse.ai") return gwUrl;
+    if (!s || s === "muse.ai") return gwUrl;
     return gwUrl + (gwUrl.indexOf("?") >= 0 ? "&" : "?") + "__site=" + encodeURIComponent(s);
   }
   function toGatewayUrl(raw) {
@@ -906,14 +928,12 @@ export function buildContainerHeadShim(
         if (isPassthroughStatic(u.pathname)) return raw;
         return appendSiteParam(CFG.gatewayPrefix + u.pathname + u.search, CFG.site) + u.hash;
       }
-      if (host === "muse.ai" || host === "www.muse.ai") {
-        return "/muse-web/" + CFG.containerId + u.pathname + u.search + u.hash;
-      }
-      if (host === "api.muse.ai") {
-        return appendSiteParam("/muse-web/" + CFG.containerId + u.pathname + u.search, "api.muse.ai") + u.hash;
-      }
-      if (host === "musechat.ai" || host === "www.musechat.ai") {
-        return appendSiteParam("/muse-web/" + CFG.containerId + u.pathname + u.search, "musechat.ai") + u.hash;
+      var targetSite = resolveGatewaySiteFromHost(host);
+      if (targetSite) {
+        if (u.searchParams.get("origin") === window.location.origin) {
+          u.searchParams.set("origin", targetSite === "musechat.ai" ? "https://musechat.ai" : "https://muse.ai");
+        }
+        return appendSiteParam("/muse-web/" + CFG.containerId + u.pathname + u.search, targetSite) + u.hash;
       }
     } catch (e) {}
     return raw;
@@ -922,14 +942,7 @@ export function buildContainerHeadShim(
     try {
       var u = new URL(raw, window.location.origin);
       var host = u.hostname.toLowerCase();
-      if (
-        u.origin === window.location.origin ||
-        host === "muse.ai" ||
-        host === "www.muse.ai" ||
-        host === "api.muse.ai" ||
-        host === "musechat.ai" ||
-        host === "www.musechat.ai"
-      ) {
+      if (u.origin === window.location.origin || resolveGatewaySiteFromHost(host)) {
         return toGatewayUrl(raw);
       }
       if (u.protocol === "https:" || u.protocol === "http:") {
@@ -1507,6 +1520,19 @@ export async function handleMuseContainerGatewayEdge(
     ) {
       return new Response("Skema URL tidak diizinkan.", { status: 400 });
     }
+    // Auto-recover if target is an allowlisted first-party *.muse.ai / musechat.ai domain (such as auth.muse.ai/aymh)
+    const allowedTargetSite = normalizeAllowedGatewaySite(parsedTarget.hostname);
+    if (allowedTargetSite) {
+      const recoveredPath = buildContainerGatewayPath(
+        containerId,
+        `${parsedTarget.pathname}${parsedTarget.search}`,
+        allowedTargetSite
+      );
+      return new Response(null, {
+        status: 302,
+        headers: { Location: recoveredPath },
+      });
+    }
     return new Response(
       renderExternalSsoNoticeHtml(containerId, parsedTarget.toString()),
       {
@@ -1522,6 +1548,20 @@ export async function handleMuseContainerGatewayEdge(
 
   const cleanParams = new URLSearchParams(reqUrl.searchParams);
   cleanParams.delete("__site");
+  const rawOriginParam = cleanParams.get("origin");
+  if (rawOriginParam) {
+    try {
+      const parsedOriginParam = new URL(rawOriginParam);
+      if (parsedOriginParam.origin === reqUrl.origin) {
+        cleanParams.set(
+          "origin",
+          site === "musechat.ai" ? "https://musechat.ai" : "https://muse.ai"
+        );
+      }
+    } catch {
+      // Leave non-URL origin params untouched
+    }
+  }
   const qs = cleanParams.toString();
   const cleanPathAndSearch = `${subPath}${qs ? `?${qs}` : ""}`;
 
@@ -1602,38 +1642,22 @@ export async function handleMuseContainerGatewayEdge(
           const redirectHeaders = new Headers();
           attachMirrorCookie(redirectHeaders);
 
-          if (locHost === "muse.ai" || locHost === "www.muse.ai") {
+          const allowedRedirectSite = normalizeAllowedGatewaySite(locHost);
+          if (allowedRedirectSite) {
             redirectHeaders.set(
               "Location",
-              `/muse-web/${containerId}${resolvedLoc.pathname}${resolvedLoc.search}`
+              buildContainerGatewayPath(
+                containerId,
+                `${resolvedLoc.pathname}${resolvedLoc.search}`,
+                allowedRedirectSite
+              )
             );
             return new Response(null, {
               status: upstream.status,
               headers: redirectHeaders,
             });
           }
-          if (locHost === "api.muse.ai") {
-            const sep = resolvedLoc.search ? "&" : "?";
-            redirectHeaders.set(
-              "Location",
-              `/muse-web/${containerId}${resolvedLoc.pathname}${resolvedLoc.search}${sep}__site=api.muse.ai`
-            );
-            return new Response(null, {
-              status: upstream.status,
-              headers: redirectHeaders,
-            });
-          }
-          if (locHost === "musechat.ai" || locHost === "www.musechat.ai") {
-            const sep = resolvedLoc.search ? "&" : "?";
-            redirectHeaders.set(
-              "Location",
-              `/muse-web/${containerId}${resolvedLoc.pathname}${resolvedLoc.search}${sep}__site=musechat.ai`
-            );
-            return new Response(null, {
-              status: upstream.status,
-              headers: redirectHeaders,
-            });
-          }
+
           redirectHeaders.set(
             "Location",
             `/muse-web/${containerId}/__external-sso?provider=${encodeURIComponent(

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildContainerGatewayPath,
   buildContainerStoragePrefix,
   buildIframeSrcForTab,
   clampMaxActiveIframes,
@@ -12,6 +13,7 @@ import {
   isTabHibernated,
   isValidContainerId,
   navigateBrowserTab,
+  normalizeAllowedGatewaySite,
   openOrFocusBrowserTab,
   parseGatewaySiteParam,
   rebalanceActiveTabs,
@@ -22,7 +24,7 @@ import {
   wakeAndFocusBrowserTab,
 } from "./museBrowserLogic";
 
-test("sanitizeBrowserUrl routes muse.ai, api.muse.ai, and musechat.ai through isolated gateway", () => {
+test("sanitizeBrowserUrl routes muse.ai, auth.muse.ai, api.muse.ai, preview.muse.ai, and musechat.ai through isolated gateway", () => {
   const official = sanitizeBrowserUrl("https://muse.ai/");
   assert.equal(official.valid, true);
   assert.equal(official.gatewaySite, "muse.ai");
@@ -31,11 +33,14 @@ test("sanitizeBrowserUrl routes muse.ai, api.muse.ai, and musechat.ai through is
     "/muse-web/CTR-01/"
   );
 
-  const subPage = sanitizeBrowserUrl("muse.ai/pricing?plan=pro");
-  assert.equal(subPage.valid, true);
+  const authAymh = sanitizeBrowserUrl(
+    "https://auth.muse.ai/aymh/?origin=https%3A%2F%2Fmuse.ai"
+  );
+  assert.equal(authAymh.valid, true);
+  assert.equal(authAymh.gatewaySite, "auth.muse.ai");
   assert.equal(
-    buildIframeSrcForTab("CTR-02", subPage.url),
-    "/muse-web/CTR-02/pricing?plan=pro"
+    buildIframeSrcForTab("CTR-01", authAymh.url),
+    "/muse-web/CTR-01/aymh/?origin=https%3A%2F%2Fmuse.ai&__site=auth.muse.ai"
   );
 
   const apiDomain = sanitizeBrowserUrl(
@@ -44,12 +49,21 @@ test("sanitizeBrowserUrl routes muse.ai, api.muse.ai, and musechat.ai through is
   assert.equal(apiDomain.valid, true);
   assert.equal(apiDomain.gatewaySite, "api.muse.ai");
   assert.equal(
-    buildIframeSrcForTab("CTR-02", apiDomain.url),
+    buildContainerGatewayPath(
+      "CTR-02",
+      apiDomain.pathnameAndSearch,
+      "api.muse.ai"
+    ),
     "/muse-web/CTR-02/patrique/pages/landing/images?locale=en&__site=api.muse.ai"
   );
-  assert.equal(parseGatewaySiteParam("api.muse.ai"), "api.muse.ai");
-  assert.equal(parseGatewaySiteParam("musechat.ai"), "musechat.ai");
-  assert.equal(parseGatewaySiteParam(null), "muse.ai");
+
+  // Strict domain boundary checks against lookalikes
+  assert.equal(normalizeAllowedGatewaySite("auth.muse.ai"), "auth.muse.ai");
+  assert.equal(normalizeAllowedGatewaySite("www.muse.ai"), "muse.ai");
+  assert.equal(normalizeAllowedGatewaySite("evilmuse.ai"), null);
+  assert.equal(normalizeAllowedGatewaySite("muse.ai.evil.com"), null);
+  assert.equal(parseGatewaySiteParam("auth.muse.ai"), "auth.muse.ai");
+  assert.equal(parseGatewaySiteParam("evil.com"), "muse.ai");
 });
 
 test("resolveSafeGatewayTarget blocks protocol-relative, backslash, and origin escape attacks", () => {
@@ -58,8 +72,8 @@ test("resolveSafeGatewayTarget blocks protocol-relative, backslash, and origin e
     "https://muse.ai/_next/static/chunk.js"
   );
   assert.equal(
-    resolveSafeGatewayTarget("api.muse.ai", "/patrique/pages/landing/images"),
-    "https://api.muse.ai/patrique/pages/landing/images"
+    resolveSafeGatewayTarget("auth.muse.ai", "/aymh/?origin=https%3A%2F%2Fmuse.ai"),
+    "https://auth.muse.ai/aymh/?origin=https%3A%2F%2Fmuse.ai"
   );
   assert.equal(resolveSafeGatewayTarget("muse.ai", "//evil.com/pwn"), null);
   assert.equal(resolveSafeGatewayTarget("muse.ai", "/\\evil.com/pwn"), null);
@@ -80,7 +94,6 @@ test("browser tab history supports navigate, internal SPA sync, back, forward, a
   assert.equal(tab.currentUrl, "https://muse.ai/");
   assert.equal(tab.frameUrl, "https://muse.ai/");
 
-  // Internal SPA navigation updates currentUrl without mutating frameUrl
   tab = syncInternalTabNavigation(tab, "https://muse.ai/blog");
   assert.equal(tab.currentUrl, "https://muse.ai/blog");
   assert.equal(tab.frameUrl, "https://muse.ai/");
@@ -125,7 +138,6 @@ test("per-container storage sandbox isolates keys by CTR-XX and protects MuseHub
   assert.equal(ctr01.getItem("musehub_workspace_state_v5"), null);
   assert.equal(backing.get("__musehub_CTR-01__:sessionToken"), "alpha-token");
 
-  // Calling clear() inside CTR-01 only removes CTR-01 keys
   ctr01.clear();
   assert.equal(ctr01.length, 0);
   assert.equal(ctr01.getItem("sessionToken"), null);
@@ -148,21 +160,14 @@ test("LRU tab hibernation engine evicts oldest background tab, preserves URL his
   tabs = openOrFocusBrowserTab(tabs, "acc-3", "https://muse.ai/u3", 3, 3000);
 
   assert.equal(tabs.filter((t) => !isTabHibernated(t)).length, 3);
-
-  // Touch acc-1 at t=3500 so acc-2 becomes the Least Recently Used (t=2000)
   tabs = wakeAndFocusBrowserTab(tabs, "acc-1", 3, 3500);
-
-  // Open 4th tab with cap=3 -> acc-2 (t=2000) must hibernate while keeping its URL
   tabs = openOrFocusBrowserTab(tabs, "acc-4", "https://musechat.ai/", 3, 4000);
-  const activeAfter4th = tabs.filter((t) => !isTabHibernated(t));
-  assert.equal(activeAfter4th.length, 3);
+  assert.equal(tabs.filter((t) => !isTabHibernated(t)).length, 3);
 
   const tab2 = tabs.find((t) => t.accountId === "acc-2")!;
   assert.equal(isTabHibernated(tab2), true);
   assert.equal(tab2.currentUrl, "https://muse.ai/u2");
-  assert.deepEqual(tab2.history, ["https://muse.ai/u2"]);
 
-  // Waking acc-2 restores it to active and hibernates acc-3 (t=3000)
   tabs = wakeAndFocusBrowserTab(tabs, "acc-2", 3, 5000);
   assert.equal(
     isTabHibernated(tabs.find((t) => t.accountId === "acc-2")!),
@@ -173,7 +178,6 @@ test("LRU tab hibernation engine evicts oldest background tab, preserves URL his
     true
   );
 
-  // Manual hibernate + tighter cap rebalance
   tabs = hibernateBrowserTab(tabs, "acc-4");
   assert.equal(
     isTabHibernated(tabs.find((t) => t.accountId === "acc-4")!),

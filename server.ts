@@ -6,7 +6,9 @@ import path from "path";
 import { fileURLToPath } from "url";
 import {
   type GatewaySite,
+  buildContainerGatewayPath,
   isValidContainerId,
+  normalizeAllowedGatewaySite,
   parseGatewaySiteParam,
   resolveSafeGatewayTarget,
 } from "./src/utils/museBrowserLogic";
@@ -239,7 +241,7 @@ function serializeContainerCookies(
   if (!jar || jar.size === 0) return "";
   const pairs: string[] = [];
   for (const [k, v] of jar.entries()) {
-    if (site === "api.muse.ai" && k.startsWith("hatch_native_auth_")) {
+    if (site !== "muse.ai" && site.endsWith(".muse.ai") && k.startsWith("hatch_native_auth_")) {
       continue;
     }
     pairs.push(`${k}=${v}`);
@@ -346,6 +348,18 @@ async function startServer() {
           res.status(400).type("text/plain").send("Skema URL tidak diizinkan.");
           return;
         }
+        const allowedTargetSite = normalizeAllowedGatewaySite(parsedTarget.hostname);
+        if (allowedTargetSite) {
+          res.redirect(
+            302,
+            buildContainerGatewayPath(
+              containerId,
+              `${parsedTarget.pathname}${parsedTarget.search}`,
+              allowedTargetSite
+            )
+          );
+          return;
+        }
         res
           .status(200)
           .type("text/html; charset=utf-8")
@@ -427,26 +441,15 @@ async function startServer() {
             try {
               const resolvedLoc = new URL(loc, safeTargetUrl);
               const locHost = resolvedLoc.hostname.toLowerCase();
-              if (locHost === "muse.ai" || locHost === "www.muse.ai") {
+              const allowedRedirectSite = normalizeAllowedGatewaySite(locHost);
+              if (allowedRedirectSite) {
                 res.redirect(
                   upstream.status,
-                  `/muse-web/${containerId}${resolvedLoc.pathname}${resolvedLoc.search}`
-                );
-                return;
-              }
-              if (locHost === "api.muse.ai") {
-                const sep = resolvedLoc.search ? "&" : "?";
-                res.redirect(
-                  upstream.status,
-                  `/muse-web/${containerId}${resolvedLoc.pathname}${resolvedLoc.search}${sep}__site=api.muse.ai`
-                );
-                return;
-              }
-              if (locHost === "musechat.ai" || locHost === "www.musechat.ai") {
-                const sep = resolvedLoc.search ? "&" : "?";
-                res.redirect(
-                  upstream.status,
-                  `/muse-web/${containerId}${resolvedLoc.pathname}${resolvedLoc.search}${sep}__site=musechat.ai`
+                  buildContainerGatewayPath(
+                    containerId,
+                    `${resolvedLoc.pathname}${resolvedLoc.search}`,
+                    allowedRedirectSite
+                  )
                 );
                 return;
               }
@@ -512,7 +515,7 @@ async function startServer() {
   app.use(express.json({ limit: "1mb" }));
 
   app.get("/api/health", (_req: Request, res: Response) => {
-    res.json({ ok: true, version: "5.3.1", runtime: "node-express-local" });
+    res.json({ ok: true, version: "5.3.2", runtime: "node-express-local" });
   });
 
   app.get("/api/muse/container-info", (req: Request, res: Response) => {

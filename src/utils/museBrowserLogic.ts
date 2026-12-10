@@ -1,6 +1,6 @@
 export type TabLifecycleStatus = "active" | "hibernated";
 
-export type GatewaySite = "muse.ai" | "api.muse.ai" | "musechat.ai";
+export type GatewaySite = string;
 
 export interface BrowserTabState {
   tabId: string;
@@ -97,16 +97,62 @@ export interface SanitizedUrlResult {
   error?: string;
 }
 
-export const ALLOWED_GATEWAY_ORIGINS: Record<GatewaySite, string> = {
+export const ALLOWED_GATEWAY_ORIGINS: Record<string, string> = {
   "muse.ai": "https://muse.ai",
+  "auth.muse.ai": "https://auth.muse.ai",
   "api.muse.ai": "https://api.muse.ai",
+  "preview.muse.ai": "https://preview.muse.ai",
   "musechat.ai": "https://musechat.ai",
 };
 
+/**
+ * Validates and normalizes any official `muse.ai` / `*.muse.ai` (such as `auth.muse.ai`,
+ * `api.muse.ai`, `app.muse.ai`, `preview.muse.ai`) or `musechat.ai` hostname.
+ * Strictly blocks lookalike domains (`evilmuse.ai`, `muse.ai.evil.com`), IPs, or ports.
+ */
+export function normalizeAllowedGatewaySite(
+  rawHostOrSite: unknown
+): GatewaySite | null {
+  if (typeof rawHostOrSite !== "string") return null;
+  const host = rawHostOrSite.trim().toLowerCase();
+  if (!host || host.length > 128) return null;
+  if (host === "muse.ai" || host === "www.muse.ai") {
+    return "muse.ai";
+  }
+  if (/^(?:[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\.)+muse\.ai$/.test(host)) {
+    return host;
+  }
+  if (host === "musechat.ai" || host === "www.musechat.ai") {
+    return "musechat.ai";
+  }
+  return null;
+}
+
+export function getGatewayOriginForSite(site: GatewaySite): string | null {
+  const normalized = normalizeAllowedGatewaySite(site);
+  if (!normalized) return null;
+  return ALLOWED_GATEWAY_ORIGINS[normalized] ?? `https://${normalized}`;
+}
+
 export function parseGatewaySiteParam(raw: unknown): GatewaySite {
-  if (raw === "musechat.ai") return "musechat.ai";
-  if (raw === "api.muse.ai") return "api.muse.ai";
-  return "muse.ai";
+  return normalizeAllowedGatewaySite(raw) ?? "muse.ai";
+}
+
+export function buildContainerGatewayPath(
+  containerId: string,
+  pathnameAndSearch: string,
+  site: GatewaySite
+): string {
+  const normalizedSite = normalizeAllowedGatewaySite(site) ?? "muse.ai";
+  const safePath = pathnameAndSearch.startsWith("/")
+    ? pathnameAndSearch
+    : `/${pathnameAndSearch}`;
+  const base = `/muse-web/${encodeURIComponent(containerId)}${safePath}`;
+  if (normalizedSite === "muse.ai") {
+    return base;
+  }
+  const sep = safePath.includes("?") ? "&" : "?";
+  return `${base}${sep}__site=${encodeURIComponent(normalizedSite)}`;
 }
 
 export function isValidContainerId(containerId: string): boolean {
@@ -121,7 +167,7 @@ export function resolveSafeGatewayTarget(
   site: GatewaySite,
   rawSubPath: string
 ): string | null {
-  const baseOrigin = ALLOWED_GATEWAY_ORIGINS[site];
+  const baseOrigin = getGatewayOriginForSite(site);
   if (!baseOrigin) return null;
 
   const cleaned = rawSubPath.trim();
@@ -200,15 +246,7 @@ export function sanitizeBrowserUrl(rawInput: string): SanitizedUrlResult {
     }
 
     const hostLower = parsed.hostname.toLowerCase();
-    let gatewaySite: GatewaySite | null = null;
-    if (hostLower === "muse.ai" || hostLower === "www.muse.ai") {
-      gatewaySite = "muse.ai";
-    } else if (hostLower === "api.muse.ai") {
-      gatewaySite = "api.muse.ai";
-    } else if (hostLower === "musechat.ai" || hostLower === "www.musechat.ai") {
-      gatewaySite = "musechat.ai";
-    }
-
+    const gatewaySite = normalizeAllowedGatewaySite(hostLower);
     const pathnameAndSearch = `${parsed.pathname || "/"}${parsed.search || ""}`;
 
     return {
@@ -239,18 +277,12 @@ export function buildIframeSrcForTab(
     return `/muse-web/${encodeURIComponent(containerId)}/`;
   }
 
-  if (check.gatewaySite === "muse.ai") {
-    return `/muse-web/${encodeURIComponent(containerId)}${check.pathnameAndSearch}`;
-  }
-
-  if (check.gatewaySite === "api.muse.ai") {
-    const sep = check.pathnameAndSearch.includes("?") ? "&" : "?";
-    return `/muse-web/${encodeURIComponent(containerId)}${check.pathnameAndSearch}${sep}__site=api.muse.ai`;
-  }
-
-  if (check.gatewaySite === "musechat.ai") {
-    const sep = check.pathnameAndSearch.includes("?") ? "&" : "?";
-    return `/muse-web/${encodeURIComponent(containerId)}${check.pathnameAndSearch}${sep}__site=musechat.ai`;
+  if (check.gatewaySite) {
+    return buildContainerGatewayPath(
+      containerId,
+      check.pathnameAndSearch,
+      check.gatewaySite
+    );
   }
 
   return `/muse-web/${encodeURIComponent(containerId)}/__external-sso?provider=${encodeURIComponent(
