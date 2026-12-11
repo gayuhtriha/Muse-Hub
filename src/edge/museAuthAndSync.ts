@@ -23,10 +23,15 @@ export interface CloudWorkspacePayload {
   sharedCortex: Record<string, unknown>;
   promptTemplates?: unknown[];
   operatorNotes?: unknown[];
+  projectWorkspaces?: unknown[];
+  skillVault?: unknown[];
+  capabilityLedger?: unknown[];
+  obsidianNotes?: unknown[];
 }
 
 const PIN_KV_KEY = "security:pin_config";
 const WORKSPACE_KV_KEY = "workspace:v5_state";
+const DOM_SELECTORS_KV_KEY = "config:muse_dom_selectors";
 const AUTH_COOKIE_NAME = "musehub_auth";
 const AUTH_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const AUTH_SESSION_MAX_AGE_SEC = 30 * 24 * 60 * 60;
@@ -644,25 +649,45 @@ export async function handleLogoutPinPost(
   );
 }
 
+async function loadExistingWorkspaceSnapshot(
+  env: MuseEdgeEnv
+): Promise<CloudWorkspacePayload | null> {
+  if (env?.MUSEHUB_KV) {
+    try {
+      const raw = await env.MUSEHUB_KV.get(WORKSPACE_KV_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as CloudWorkspacePayload;
+        memoryWorkspaceFallback = parsed;
+        return parsed;
+      }
+    } catch {
+      return memoryWorkspaceFallback;
+    }
+    return null;
+  }
+  return memoryWorkspaceFallback;
+}
+
 export async function handleCloudWorkspaceSyncGet(
   ctx: EdgeExecutionContext
 ): Promise<Response> {
   const denied = await requireEdgeAuth(ctx, "json");
   if (denied) return denied;
 
-  let snapshot: CloudWorkspacePayload | null = null;
+  const snapshot = await loadExistingWorkspaceSnapshot(ctx.env);
+  let domSelectors: Record<string, unknown> | null = null;
   if (ctx.env?.MUSEHUB_KV) {
     try {
-      const raw = await ctx.env.MUSEHUB_KV.get(WORKSPACE_KV_KEY);
-      if (raw) {
-        snapshot = JSON.parse(raw) as CloudWorkspacePayload;
-        memoryWorkspaceFallback = snapshot;
+      const rawSelectors = await ctx.env.MUSEHUB_KV.get(DOM_SELECTORS_KV_KEY);
+      if (rawSelectors) {
+        const parsedSelectors = JSON.parse(rawSelectors) as unknown;
+        if (parsedSelectors && typeof parsedSelectors === "object" && !Array.isArray(parsedSelectors)) {
+          domSelectors = parsedSelectors as Record<string, unknown>;
+        }
       }
     } catch {
-      snapshot = memoryWorkspaceFallback;
+      domSelectors = null;
     }
-  } else {
-    snapshot = memoryWorkspaceFallback;
   }
 
   return jsonResponse({
@@ -670,6 +695,7 @@ export async function handleCloudWorkspaceSyncGet(
     kvBound: Boolean(ctx.env?.MUSEHUB_KV),
     hasSnapshot: Boolean(snapshot),
     snapshot,
+    ...(domSelectors ? { domSelectors } : {}),
   });
 }
 
@@ -709,9 +735,14 @@ export async function handleCloudWorkspaceSyncPost(
     );
   }
 
+  // Field-Level Preservation: keep v1.3.0 fields from KV when legacy clients (e.g. Web v5.3.5) omit them
+  const existingSnapshot = await loadExistingWorkspaceSnapshot(ctx.env);
   const nowMs = Date.now();
   const payload: CloudWorkspacePayload = {
-    version: "5.2",
+    version:
+      typeof parsed.version === "string" && parsed.version.trim().length > 0
+        ? parsed.version.trim().slice(0, 16)
+        : "5.4",
     updatedAtMs:
       typeof parsed.updatedAtMs === "number" && parsed.updatedAtMs > 0
         ? parsed.updatedAtMs
@@ -721,18 +752,53 @@ export async function handleCloudWorkspaceSyncPost(
     accounts: parsed.accounts.slice(0, 50),
     bridges: parsed.bridges.slice(0, 50),
     sharedCortex: parsed.sharedCortex,
-    promptTemplates: Array.isArray(parsed.promptTemplates)
-      ? parsed.promptTemplates.slice(0, 60)
-      : undefined,
+    promptTemplates:
+      parsed.promptTemplates === undefined
+        ? existingSnapshot?.promptTemplates
+        : Array.isArray(parsed.promptTemplates)
+          ? parsed.promptTemplates.slice(0, 60)
+          : existingSnapshot?.promptTemplates,
     operatorNotes:
       parsed.syncNotesToCloud && Array.isArray(parsed.operatorNotes)
         ? parsed.operatorNotes.slice(0, 200)
         : undefined,
+    projectWorkspaces:
+      parsed.projectWorkspaces === undefined
+        ? existingSnapshot?.projectWorkspaces
+        : Array.isArray(parsed.projectWorkspaces)
+          ? parsed.projectWorkspaces.slice(0, 100)
+          : existingSnapshot?.projectWorkspaces,
+    skillVault:
+      parsed.skillVault === undefined
+        ? existingSnapshot?.skillVault
+        : Array.isArray(parsed.skillVault)
+          ? parsed.skillVault.slice(0, 300)
+          : existingSnapshot?.skillVault,
+    capabilityLedger:
+      parsed.capabilityLedger === undefined
+        ? existingSnapshot?.capabilityLedger
+        : Array.isArray(parsed.capabilityLedger)
+          ? parsed.capabilityLedger.slice(0, 200)
+          : existingSnapshot?.capabilityLedger,
+    obsidianNotes:
+      parsed.obsidianNotes === undefined
+        ? existingSnapshot?.obsidianNotes
+        : Array.isArray(parsed.obsidianNotes)
+          ? parsed.obsidianNotes.slice(0, 300)
+          : existingSnapshot?.obsidianNotes,
   };
+
+  const serializedPayload = JSON.stringify(payload);
+  if (serializedPayload.length > MAX_WORKSPACE_BYTES) {
+    return jsonResponse(
+      { error: "Ukuran gabungan snapshot ruang kerja melebihi batas aman KV (750 KB)." },
+      413
+    );
+  }
 
   memoryWorkspaceFallback = payload;
   if (ctx.env?.MUSEHUB_KV) {
-    await ctx.env.MUSEHUB_KV.put(WORKSPACE_KV_KEY, JSON.stringify(payload));
+    await ctx.env.MUSEHUB_KV.put(WORKSPACE_KV_KEY, serializedPayload);
   }
 
   return jsonResponse({

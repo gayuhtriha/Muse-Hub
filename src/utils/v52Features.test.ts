@@ -346,3 +346,62 @@ test("Prompt Vault templates validate, render variables cleanly, and head shim i
   assert.equal(shim.includes("MUSEHUB_INJECT_PROMPT"), true);
   assert.equal(shim.includes("MUSEHUB_PULL_LAST_OUTPUT"), true);
 });
+
+
+test("Cloud Workspace KV Sync v5.4.0 preserves Android v1.3.0 fields on legacy Web POST and returns domSelectors on GET", async () => {
+  const kv = createMockKv();
+  await kv.put(
+    "config:muse_dom_selectors",
+    JSON.stringify({
+      version: 2,
+      chatInput: "textarea[data-testid='composer']",
+      sendButton: "button[data-testid='send']",
+      stopButton: "button[data-testid='stop']",
+      artifactPanel: "iframe[src*='preview.muse.ai']",
+    })
+  );
+
+  // 1. Android v1.3.0 POSTs full payload including 4 new fields
+  const androidPost = await handleCloudWorkspaceSyncPost(
+    makeCtx("https://musehub.local/api/muse/workspace-sync", "POST", kv, {
+      version: "5.4",
+      updatedAtMs: 1800000001000,
+      syncNotesToCloud: true,
+      accounts: [{ id: "acc-1", containerId: "CTR-01", name: "Utama" }],
+      bridges: [],
+      sharedCortex: { globalEngineeringDna: "DNA", projectCapsules: [], episodicBus: [] },
+      projectWorkspaces: [{ id: "proj-1", title: "Kalkulator Pajak", projectArtifacts: [] }],
+      skillVault: [{ id: "sk-1", category: "teknis", title: "Spaces Self-Test", confidenceScore: 0.9 }],
+      capabilityLedger: [{ containerId: "CTR-02", kind: "CLI", name: "agent-reach" }],
+      obsidianNotes: [{ id: "obs-1", title: "[[Arsitektur]]", content: "Catatan" }],
+    })
+  );
+  assert.equal(androidPost.status, 200);
+
+  // 2. Legacy Web v5.3.5 POSTs WITHOUT the 4 new fields (undefined)
+  const legacyPost = await handleCloudWorkspaceSyncPost(
+    makeCtx("https://musehub.local/api/muse/workspace-sync", "POST", kv, {
+      updatedAtMs: 1800000002000,
+      syncNotesToCloud: false,
+      accounts: [{ id: "acc-1", containerId: "CTR-01", name: "Utama Web" }],
+      bridges: [],
+      sharedCortex: { globalEngineeringDna: "DNA Updated", projectCapsules: [], episodicBus: [] },
+    })
+  );
+  assert.equal(legacyPost.status, 200);
+
+  // 3. GET verifies accounts updated, 4 Android v1.3.0 fields preserved, and domSelectors included
+  const getRes = await handleCloudWorkspaceSyncGet(
+    makeCtx("https://musehub.local/api/muse/workspace-sync", "GET", kv)
+  );
+  assert.equal(getRes.status, 200);
+  const body = await getRes.json();
+  assert.equal(body.snapshot.accounts[0].name, "Utama Web");
+  assert.equal(body.snapshot.projectWorkspaces.length, 1);
+  assert.equal(body.snapshot.projectWorkspaces[0].id, "proj-1");
+  assert.equal(body.snapshot.skillVault.length, 1);
+  assert.equal(body.snapshot.capabilityLedger.length, 1);
+  assert.equal(body.snapshot.obsidianNotes.length, 1);
+  assert.equal(body.domSelectors.version, 2);
+  assert.equal(body.domSelectors.artifactPanel, "iframe[src*='preview.muse.ai']");
+});
